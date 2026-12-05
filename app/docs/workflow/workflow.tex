@@ -1,0 +1,183 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{seminar}
+\renewcommand{\doctitle}{Mini-project Workflow}
+\fancyhead[L]{\small\color{midgray}Cloud Computing Mini-project -- Elastic Image Processing on AWS}
+\begin{document}
+
+\makedoctitle{Mini-project Workflow}{How the team develops, tests, deploys and measures the image-processing app}{Folder \code{app/} \quad$\cdot$\quad Companion files: \code{app/README.md}, \code{app/docs/console-setup.md}, \code{app/demo/RUNBOOK.md} \quad$\cdot$\quad December 2026}
+
+\section{The workflow at a glance}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[node distance=5mm and 6mm]
+\node[svc] (dev) {\stepn{1} Develop\\\scriptsize branch + code};
+\node[svc, right=of dev] (test) {\stepn{2} Test locally\\\scriptsize pytest + moto};
+\node[svc, right=of test] (pr) {\stepn{3} Review\\\scriptsize pull request};
+\node[svc=awsorange, below=12mm of pr] (build) {\stepn{4} Build images\\\scriptsize ECR, new tag};
+\node[svc=awsorange, left=of build] (deploy) {\stepn{5} Deploy\\\scriptsize task def + Lambda};
+\node[svc=awsorange, left=of deploy] (run) {\stepn{6} Run \& measure\\\scriptsize experiments};
+\node[svc=okgreen, below=12mm of run] (pause) {\stepn{7} Pause / clean up\\\scriptsize scale to 0};
+\draw[flow] (dev) -- (test);
+\draw[flow] (test) -- (pr);
+\draw[flow] (pr) -- (build);
+\draw[flow] (build) -- (deploy);
+\draw[flow] (deploy) -- (run);
+\draw[flow] (run) -- (pause);
+\draw[dflow] (run.north) -- node[lbl,left]{fix / tune} (dev.south);
+\end{tikzpicture}
+\caption{Steps 1--3 happen on your laptop and GitHub. Steps 4--7 touch the AWS project in \code{ap-southeast-2}.}
+\end{figure}
+
+The pipeline itself is described in the seminar handout \emph{1 -- System Pipeline}. In short: an image uploaded under \code{fargate/} or \code{lambda/} in the S3 input bucket creates an SQS message; the Fargate worker or the Lambda function processes it with the same code in \code{workers/common/processor.py}; results and a JSON manifest are written to the output bucket.
+
+\begin{note}[Region]
+Every AWS resource lives in the project's selected Region, \textbf{Asia Pacific (Sydney) \code{ap-southeast-2}}. Check the Region selector at the top right of every console page before you click Create.
+\end{note}
+
+\section{Step 0 -- One-time setup for a new team member}
+
+\begin{enumerate}
+\item Get access to the GitHub repository and clone it.
+\item Ask the project owner to invite you to the AWS project as a team member (AWS Settings $\rangle$ team members). You sign in with your own login; nobody shares keys.
+\item Install Python 3.12, and for building images Docker Desktop and AWS CLI v2. Sign the CLI in with \code{aws login --region ap-southeast-2} and check it with \code{aws sts get-caller-identity}.
+\item Create a virtual environment and install the dependencies:
+\begin{lstlisting}[language=bash]
+cd app/workers
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt "moto[s3,sqs]==5.2.4" pytest
+\end{lstlisting}
+\end{enumerate}
+
+\section{Step 1 -- Develop on a branch}
+
+Never work directly on \code{main}. Create one branch per change and keep it small:
+\begin{lstlisting}[language=bash]
+git switch main && git pull
+git switch -c <your-name>/<topic>      # e.g. an/visibility-extension
+\end{lstlisting}
+
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+\textbf{If you change\ldots} & \textbf{Where} \\
+\midrule
+Validation, resizing, manifest & \code{workers/common/processor.py} (affects \emph{both} backends) \\
+Fargate polling loop, SIGTERM handling & \code{workers/fargate/worker.py} \\
+Lambda batch handling & \code{workers/lambda/handler.py} \\
+Dependencies & \code{workers/requirements.txt} (keep versions pinned) \\
+Demo commands & \code{demo/seminar\_demo.py} \\
+AWS resources or settings & \code{docs/console-setup.md} (document every console change here) \\
+\bottomrule
+\end{tabularx}
+
+\begin{why}
+The two backends must stay comparable. Put logic in \code{common/} rather than in one entry point, otherwise the experiment measures different code instead of different compute models.
+\end{why}
+
+\section{Step 2 -- Test locally (no AWS needed)}
+
+\begin{lstlisting}[language=bash]
+cd app/workers
+python -m pytest -q tests
+\end{lstlisting}
+The tests use \code{moto} to fake S3 and SQS, so they are free and fast. Add a test for every behaviour you change (new validation rule, new manifest field, new failure path).
+
+\begin{okbox}
+All tests pass before you open a pull request.
+\end{okbox}
+
+\section{Step 3 -- Review through a pull request}
+
+\begin{enumerate}
+\item \code{git push -u origin <your-name>/<topic>} and open a pull request on GitHub.
+\item In the description say what changed, how you tested it, and whether AWS needs to be updated (new image, new environment variable, new permission).
+\item One teammate reviews and approves, then merge into \code{main}.
+\end{enumerate}
+
+\begin{warn}
+Never commit \code{.env} files, AWS keys, downloaded test images or build output. The \code{.gitignore} blocks the common cases, but check \code{git status} before every commit.
+\end{warn}
+
+\section{Step 4 -- Build and push the container images}
+
+Only after the change is merged. Both images are built from the \code{app/workers/} folder.
+
+\subsection{Method in use: build on a Mac}
+\begin{lstlisting}[language=bash]
+cd app/workers
+./build-and-push.sh v2       # use the next unused tag
+\end{lstlisting}
+The script checks Docker and your AWS sign-in, logs Docker in to ECR, builds \code{image-worker-fargate} and \code{image-worker-lambda} for \code{linux/amd64}, pushes them, and prints their digests.
+
+\begin{why}[Why a new tag every time]
+The ECR repositories use \emph{immutable} tags, so \code{v1} always means the exact image that was measured. Pushing an existing tag fails with \code{ImageTagAlreadyExistsException}. Write the tag and digest in the experiment notes.
+\end{why}
+
+\subsection{Alternative: AWS CodeBuild}
+\code{workers/buildspec.yml} does the same build in CodeBuild. It is kept for when the CodeBuild concurrency quota is granted (the first request was denied). See \code{docs/console-setup.md}, section 3.
+
+\section{Step 5 -- Deploy the new version}
+
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+\textbf{Backend} & \textbf{What to do} \\
+\midrule
+Fargate & ECS $\rangle$ Task definitions $\rangle$ \code{cloudproj-fargate-worker} $\rangle$ Create new revision, change the image to \code{:v2}. Then cluster \code{cloudproj} $\rangle$ service \code{fargate-worker} $\rangle$ Update, pick the new revision, tick \emph{Force new deployment}. \\
+Lambda & Lambda $\rangle$ \code{cloudproj-image-lambda} $\rangle$ Image $\rangle$ Deploy new image, pick \code{image-worker-lambda:v2}. \\
+\bottomrule
+\end{tabularx}
+
+Deploy both backends to the same tag so they keep running identical code. If you add an environment variable or need a new permission, update the task definition, the Lambda configuration and the IAM inline policy, and record the change in \code{docs/console-setup.md}.
+
+\subsection{Smoke test after every deploy}
+\begin{enumerate}
+\item Upload one image to \code{fargate/smoke/} and one to \code{lambda/smoke/} in the input bucket.
+\item Within a minute (Lambda) or a few minutes (Fargate from zero tasks), \code{<backend>/results/<job>.json} appears in the output bucket with \code{"status": "succeeded"}.
+\item Upload a text file renamed to \code{bad.jpg}: the manifest must say \code{"status": "rejected"}.
+\end{enumerate}
+If something fails, look at CloudWatch Logs (\code{/ecs/cloudproj-fargate}, \code{/aws/lambda/cloudproj-image-lambda}) and at the DLQs.
+
+\section{Step 6 -- Run experiments and record results}
+
+\begin{enumerate}
+\item Choose an experiment ID, e.g. \code{burst-100-r1}. Uploads go to \code{<backend>/<experiment-id>/img-NNNN.jpg}; the ID is written into every manifest so results can be grouped.
+\item Use the demo driver from CloudShell or your laptop:
+\begin{lstlisting}[language=bash]
+python3 app/demo/seminar_demo.py burst --backend fargate --count 150
+python3 app/demo/seminar_demo.py race --count 100      # both backends
+python3 app/demo/seminar_demo.py report <run-id>       # makespan, p50, avg work
+\end{lstlisting}
+\item Run every scenario at least three times per backend, alternate the order, and wait for the queues to drain between runs.
+\item Keep fixed: Region, image set, dependency versions, image tag, task CPU/memory, Lambda memory, concurrency limits and scaling policy. Write them down with the results.
+\item Save the \code{report} output and the manifests; they are the evidence for the report's evaluation chapter (\code{spec/report/chapters/06-evaluation.tex}).
+\end{enumerate}
+
+\begin{note}[Reference run, 30 Nov, 40 images each, cold start]
+Fargate from 0 tasks: makespan $\approx$ 215\,s, almost all of it waiting for the alarm and task start. Lambda with max concurrency 5: makespan $\approx$ 19\,s. Average work per image was similar ($\approx$ 370\,ms vs 310\,ms).
+\end{note}
+
+\section{Step 7 -- Pause between sessions and clean up at the end}
+
+\textbf{Between sessions} (keeps everything): the Fargate service scales to 0 tasks on its own when the queue has been empty for 3 minutes. Run \code{seminar\_demo.py warm off} if you turned a warm task on, and turn Container Insights off after the seminar. Lambda, SQS, S3 and logs cost almost nothing at rest.
+
+\textbf{After the final demo}, first save logs, screenshots and manifests, then delete in this order: ECS service and cluster, Lambda function, ECR images and repositories, SQS queues, log groups, both buckets (empty them first), IAM roles and the security group. Details: \code{docs/console-setup.md}, section 9.
+
+\begin{warn}[Cost]
+A budget only alerts; it does not stop anything. Check AWS Settings $\rangle$ Billing for spend status. If things that worked suddenly return \code{AccessDenied}, a spend limit may have paused the project.
+\end{warn}
+
+\section{Who does what}
+
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+\textbf{Task} & \textbf{Rule} \\
+\midrule
+Code change & Any member, on a branch, reviewed by one other member \\
+Build and deploy & One person at a time; announce the tag in the team chat first \\
+Experiments & Use your own experiment ID so runs do not mix \\
+AWS console changes & Write them into \code{docs/console-setup.md} in the same pull request \\
+Results & Copy the numbers into the report and rebuild \code{spec/deliverables/Cloud-Report-Proposal.pdf} \\
+\bottomrule
+\end{tabularx}
+
+\end{document}

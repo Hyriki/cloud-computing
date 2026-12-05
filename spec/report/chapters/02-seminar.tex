@@ -1,0 +1,41 @@
+\section{Seminar: AWS Fargate}
+\subsection{Service model}
+AWS Fargate provides managed compute for containers used with Amazon ECS or Amazon EKS. This seminar concentrates on ECS, which keeps the demonstration small. An ECS task definition describes the container image and its runtime configuration. A task is a running instance of that definition. An ECS service maintains a desired task count, while ECR stores container images.\cite{fargateintro}
+
+Fargate removes the need to provision and patch the underlying container hosts. The application owner still chooses resource settings, configures network access, maintains the image and its dependencies, and controls AWS permissions. Therefore, serverless operation reduces infrastructure management without eliminating operational responsibility.
+
+\subsection{Deployment lifecycle}
+The demonstration begins with a locally tested Python worker. The student builds a Linux container image, pushes it to ECR, registers a task definition, and starts an ECS service using Fargate. The task definition specifies the image digest, CPU, memory, logging, task role, and execution role. The service also needs subnets and security groups.
+
+The execution role enables operations such as pulling the image and writing logs. The task role grants the application's access to S3 and SQS. Keeping the roles separate makes it easier to explain why the container can read a job without holding broad account credentials.
+
+\subsection{Networking, reliability, and scaling}
+The seminar will explain how task network interfaces and security groups connect workers to AWS endpoints. The project worker accepts no inbound application traffic, so it does not require a load balancer. A web-service example may still appear in the conceptual discussion, but it is not part of the project deployment.
+
+An ECS service can replace stopped tasks. Application Auto Scaling can vary service capacity using a backlog-per-task signal. AWS documents this as a queue-depth metric divided by running task count, with Container Insights providing the latter.\cite{ecsscaling} Scaling must also account for work in progress. A task should avoid scale-in while processing a message, and the queue visibility period must cover the processing attempt.
+
+\subsection{Service selection}
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\linewidth}{lYYY}
+\toprule
+Criterion & ECS on Fargate & ECS on EC2 & Lambda\\
+\midrule
+Unit of deployment & Container task & Container on hosts & Function\\
+Host operations & AWS manages hosts & User manages host fleet & AWS manages runtime infrastructure\\
+Execution style & Services or batch tasks & Services or batch tasks & Event-triggered invocations\\
+Key decision & Container flexibility with fewer host tasks & Greater host-level control & Function model for event processing\\
+\bottomrule
+\end{tabularx}
+\caption{Conceptual comparison. Cost depends on workload and configuration.}
+\end{table}
+The seminar will not present these alternatives as a universal ranking. Resource utilization, startup delay, execution constraints, dependencies, and operational effort can change the preferred service. Prices and service limits should be rechecked before the final presentation.
+
+\subsection{Demonstration and presentation}
+A concise live sequence will show the ECR image, ECS task definition, an uploaded batch, queue backlog, processed outputs, and CloudWatch logs. A prerecorded successful run will support the presentation if classroom connectivity is unreliable.
+
+The full seminar can follow the sequence: motivation; core concepts; deployment; network and IAM; scaling; pricing; comparisons; demonstration; limitations; conclusions. The separate ten-slide introductory deck summarizes the seminar idea and project proposal. It is not intended to replace a full seminar presentation.
+
+\subsection{Cost discussion}
+Fargate charges depend on requested resources and execution duration, with supporting-service charges also relevant.\cite{fargatepricing} The presentation will discuss memory and CPU sizing, idle workers, image storage, logs, requests, and networking. It will avoid assuming that AWS credits make the workload inherently free.
+

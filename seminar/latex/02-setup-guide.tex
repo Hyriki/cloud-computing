@@ -1,0 +1,332 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{seminar}
+\renewcommand{\doctitle}{Setup Guide}
+\begin{document}
+
+\makedoctitle{How We Set Up the System}{Step-by-step AWS console build of the Fargate and Lambda image pipelines}{Document 2 of 3 \quad$\cdot$\quad Companion documents: \emph{1 -- System Pipeline}, \emph{3 -- AWS Components and Rationale} \quad$\cdot$\quad October 2026}
+
+\tableofcontents
+\vspace{4pt}
+
+\section{Overview and build order}
+The system was built by hand in the AWS Management Console, in the selected Region \textbf{Asia Pacific (Sydney), \code{ap-southeast-2}}. The two container images were built on a laptop with Docker Desktop and pushed to Amazon ECR. The steps must be done in order, because later resources need the names, ARNs and URLs of earlier ones (Figure~\ref{fig:deps}).
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[
+  b/.style={draw=cloudblue,fill=cloudblue!6,rounded corners=2pt,font=\small,align=center,minimum height=10mm,text width=25mm,text=cloudnavy},
+  n/.style={font=\scriptsize\bfseries,text=awsorange}]
+\node[b] (s0) at (0,0) {\textbf{0} Region, names,\\budget, tags};
+\node[b] (s1) at (3.3,0) {\textbf{1} SQS queues\\+ DLQs + policy};
+\node[b] (s2) at (6.6,0) {\textbf{2} S3 buckets\\+ notifications};
+\node[b] (s3) at (9.9,0) {\textbf{3} ECR repos\\+ images};
+\node[b] (s4) at (13.2,0) {\textbf{4} IAM roles};
+\node[b] (s5) at (0,-2.1) {\textbf{5} CloudWatch\\log groups};
+\node[b,fill=fargatec!8,draw=fargatec] (s6) at (4.4,-2.1) {\textbf{6} ECS cluster,\\task def., service};
+\node[b,fill=lambdac!8,draw=lambdac] (s7) at (8.8,-2.1) {\textbf{7} Lambda function\\+ SQS trigger};
+\node[b,fill=okgreen!8,draw=okgreen] (s8) at (13.2,-2.1) {\textbf{8} Smoke tests};
+\draw[flow] (s0)--(s1); \draw[flow] (s1)--(s2); \draw[flow] (s2)--(s3); \draw[flow] (s3)--(s4);
+\draw[flow] (s4.south) -- ++(0,-0.45) -| (s5.north);
+\draw[flow] (s5)--(s6); \draw[flow] (s6)--(s7); \draw[flow] (s7)--(s8);
+\end{tikzpicture}
+\caption{Build order. The S3 notification (2) needs the queues and their access policy (1); the IAM policies (4) name the buckets and queues; the ECS task (6) and the Lambda function (7) need the images (3), the roles (4) and the log groups (5).}
+\label{fig:deps}
+\end{figure}
+
+The code lives in the repository folder \code{workers/}:
+\begin{center}\small
+\begin{tabularx}{\linewidth}{lY}
+\toprule
+\code{common/processor.py} & Shared validation, resizing and manifest commit (used by both backends)\\
+\code{fargate/worker.py}, \code{fargate/Dockerfile} & Long-polling SQS loop; image based on \code{python:3.12-slim} from ECR Public\\
+\code{lambda/handler.py}, \code{lambda/Dockerfile} & SQS-triggered handler; image based on the AWS Lambda Python 3.12 base image\\
+\code{requirements.txt} & Pinned \code{boto3} and \code{Pillow} versions, identical for both images\\
+\code{build-and-push.sh} & Builds both images for \code{linux/amd64} and pushes them to ECR\\
+\code{tests/test\_processor.py} & Local unit tests; run \code{python -m pytest -q tests} without AWS\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Step 0 -- Before you start}
+\begin{enumerate}
+\item \textbf{Region.} Confirm the Region in \menu{AWS Settings\gt View all projects\gt Overview\gt Additional Info\gt Region}, and check the Region selector at the top right of \emph{every} console page before clicking \menu{Create}. The project can only create resources in its selected Region, and S3$\rightarrow$SQS notifications and Lambda$\rightarrow$ECR image pulls must be in the same Region anyway.
+\item \textbf{Project ID and plan.} The 12-digit project (account) ID is in the account menu at the top right of the console. Check whether the project is on the Free or Paid plan in \menu{AWS Settings\gt Billing}.
+\item \textbf{Cost guard.} In \menu{Billing and Cost Management\gt Budgets\gt Create budget}, use the \emph{Zero spend} or a small \emph{Monthly cost} template. A budget only \emph{alerts}; it does not stop anything. The resources that bill by time are the running Fargate task and its public IPv4 address, so scaling the ECS service to zero (Step~9) is the real cost control.
+\item \textbf{Names and tags.} Choose one short unique suffix (e.g.\ \code{hk2610}) and use the names in Table~\ref{tab:names}. Tag every resource with \code{Project = cloud-image-proc}, so leftovers and costs can be found with Tag Editor and Cost Explorer.
+\end{enumerate}
+
+\begin{table}[!htbp]
+\centering\small
+\begin{tabularx}{0.86\linewidth}{lY}
+\toprule
+\textbf{Resource} & \textbf{Name}\\
+\midrule
+Input / output buckets & \code{cloudproj-input-<suffix>}, \code{cloudproj-output-<suffix>}\\
+Queues & \code{fargate-jobs}, \code{fargate-dlq}, \code{lambda-jobs}, \code{lambda-dlq}\\
+ECR repositories & \code{image-worker-fargate}, \code{image-worker-lambda}\\
+IAM roles & \code{cloudproj-ecs-execution}, \code{cloudproj-fargate-task}, \code{cloudproj-lambda}\\
+Log groups & \code{/ecs/cloudproj-fargate}, \code{/aws/lambda/cloudproj-image-lambda}\\
+ECS cluster / service & \code{cloudproj} / \code{fargate-worker}\\
+Lambda function & \code{cloudproj-image-lambda}\\
+\bottomrule
+\end{tabularx}
+\caption{Resource names used throughout this guide.}
+\label{tab:names}
+\end{table}
+
+\section{Step 1 -- SQS queues}
+Create four \textbf{Standard} queues in \menu{SQS\gt Create queue}:
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{lccccY}
+\toprule
+\textbf{Queue} & \textbf{Visibility} & \textbf{Wait time} & \textbf{Retention} & \textbf{Max receives} & \textbf{Dead-letter queue}\\
+\midrule
+\code{fargate-dlq} & default & default & 14 days & -- & --\\
+\code{lambda-dlq} & default & default & 14 days & -- & --\\
+\code{fargate-jobs} & 5 min & 20 s & default & 5 & \code{fargate-dlq}\\
+\code{lambda-jobs} & 6 min & 20 s & default & 5 & \code{lambda-dlq}\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{why}[Why these numbers.]
+The \emph{visibility timeout} $V$ is how long a received message stays hidden. It must be longer than one processing attempt, otherwise the message reappears and is processed twice. For Fargate it matches the worker's \code{VISIBILITY\_TIMEOUT=300}. For Lambda, AWS recommends at least six times the function timeout $T_{\lambda}$:
+\[
+V_{\text{fargate}} = 300\ \text{s} \;\geq\; t_{\text{attempt}},
+\qquad
+V_{\text{lambda}} \;\geq\; 6\,T_{\lambda} = 6 \times 60\ \text{s} = 360\ \text{s} = 6\ \text{min}.
+\]
+A wait time of 20 s enables \emph{long polling}, which reduces empty (but billed) receive calls. Five receives before dead-lettering lets transient errors recover while stopping a poison message from looping forever.
+\end{why}
+
+Keep the default encryption \textbf{SSE-SQS}. A queue encrypted with the AWS-managed \code{aws/sqs} KMS key would silently reject S3 events.
+
+\textbf{Access policy.} S3 needs permission to publish into each job queue. Open \code{fargate-jobs}\gt\menu{Access policy\gt Edit}, keep the owner statement, and add:
+\begin{lstlisting}[language=json]
+{
+  "Sid": "AllowS3FromInputBucket",
+  "Effect": "Allow",
+  "Principal": { "Service": "s3.amazonaws.com" },
+  "Action": "sqs:SendMessage",
+  "Resource": "arn:aws:sqs:ap-southeast-2:<project-id>:fargate-jobs",
+  "Condition": {
+    "ArnEquals":    { "aws:SourceArn": "arn:aws:s3:::cloudproj-input-<suffix>" },
+    "StringEquals": { "aws:SourceAccount": "<project-id>" }
+  }
+}
+\end{lstlisting}
+Repeat for \code{lambda-jobs} with its own ARN. The two conditions stop any other bucket or account from pushing messages into the queue (the ``confused deputy'' problem).
+
+\section{Step 2 -- S3 buckets and event notifications}
+\subsection{Create the buckets}
+In \menu{S3\gt Create bucket} (General purpose, \code{ap-southeast-2}) create \code{cloudproj-input-<suffix>} and \code{cloudproj-output-<suffix>}. Keep \textbf{Block all public access} on, \emph{ACLs disabled}, and default SSE-S3 encryption. Outputs go to a separate bucket so that writing results can never trigger new input events (an infinite, billed loop).
+
+\subsection{Two notification rules on the input bucket}
+\menu{Input bucket\gt Properties\gt Event notifications\gt Create event notification}:
+\begin{center}\small
+\begin{tabular}{llll}
+\toprule
+\textbf{Name} & \textbf{Prefix} & \textbf{Event types} & \textbf{Destination}\\
+\midrule
+\code{to-fargate} & \code{fargate/} & All object create events & SQS \code{fargate-jobs}\\
+\code{to-lambda} & \code{lambda/} & All object create events & SQS \code{lambda-jobs}\\
+\bottomrule
+\end{tabular}
+\end{center}
+S3 rejects overlapping rules for the same event type, and separate prefixes guarantee the two backends never compete for a message. If saving fails with \emph{Unable to validate the following destination configurations}, the queue access policy from Step~1 has a typo. Saving also sends one \code{s3:TestEvent} to each queue, which the workers ignore.
+
+\begin{note}[Upload convention.]
+Upload as \code{<backend>/<experiment-id>/<file>}, e.g.\ \code{fargate/pilot-01/img-0001.jpg}. Never overwrite an existing key: the key \emph{is} the job identity.
+\end{note}
+
+\section{Step 3 -- Container images (ECR)}
+\subsection{Create two private repositories}
+\menu{ECR\gt Private registry\gt Repositories\gt Create repository}: \code{image-worker-fargate} and \code{image-worker-lambda}. Set tag mutability to \textbf{Immutable} (so \code{v1} always means the exact image that was measured) and enable \textbf{Scan on push}.
+
+\subsection{Build and push (method used)}
+CloudShell is not available on this project and the CodeBuild concurrency quota request was denied, so the images are built on a Mac with Docker Desktop and AWS CLI v2:
+\begin{lstlisting}[language=bash]
+aws login --region ap-southeast-2      # sign in the CLI
+cd workers
+./build-and-push.sh v1                 # builds and pushes both images
+\end{lstlisting}
+For each backend the script runs:
+\begin{lstlisting}[language=bash]
+aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+docker build --platform linux/amd64 --provenance=false \
+    -f fargate/Dockerfile -t "$REGISTRY/image-worker-fargate:v1" .
+docker push "$REGISTRY/image-worker-fargate:v1"
+# ... same for lambda/Dockerfile -> image-worker-lambda:v1
+\end{lstlisting}
+\begin{itemize}
+\item \code{--platform linux/amd64} pins x86-64 for both paths, even on an Apple Silicon Mac.
+\item \code{--provenance=false} produces a plain image manifest; \textbf{Lambda rejects} attestation manifests.
+\item The script prints both image \emph{digests}; record them with the experiment notes.
+\item Rebuilding: use a new tag (\code{v2}, \ldots). Pushing an existing tag fails with \code{ImageTagAlreadyExistsException} because tags are immutable.
+\end{itemize}
+
+\begin{note}[Alternative: AWS CodeBuild.]
+\code{workers/buildspec.yml} does the same build in CodeBuild (source zip in a separate build bucket, EC2 compute, \emph{Privileged} mode on, plus an inline policy allowing the build role to push to the two repositories). It is kept for when the CodeBuild quota is granted.
+\end{note}
+
+\section{Step 4 -- IAM roles}
+Three service roles, one per job. Each one can touch only its own queue and its own prefixes. In \menu{IAM\gt Roles\gt Create role\gt AWS service}:
+
+\subsection{\code{cloudproj-ecs-execution}}
+Use case \emph{Elastic Container Service Task}; attach the managed policy \code{AmazonECSTaskExecutionRolePolicy}. ECS itself uses this role to pull the image and send logs; the application never sees it.
+
+\subsection{\code{cloudproj-fargate-task}}
+Same use case, no managed policy; add this inline policy. This is the identity \emph{the worker code} runs as.
+\begin{lstlisting}[language=json]
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Sid": "Jobs", "Effect": "Allow",
+      "Action": ["sqs:ReceiveMessage", "sqs:DeleteMessage"],
+      "Resource": "arn:aws:sqs:ap-southeast-2:<project-id>:fargate-jobs" },
+    { "Sid": "ReadInput", "Effect": "Allow", "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::cloudproj-input-<suffix>/fargate/*" },
+    { "Sid": "WriteOutput", "Effect": "Allow", "Action": "s3:PutObject",
+      "Resource": ["arn:aws:s3:::cloudproj-output-<suffix>/fargate/results/*",
+                   "arn:aws:s3:::cloudproj-output-<suffix>/fargate/attempts/*"] }
+  ]
+}
+\end{lstlisting}
+
+\subsection{\code{cloudproj-lambda}}
+Use case \emph{Lambda}, no managed policy; inline policy:
+\begin{lstlisting}[language=json]
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Sid": "Jobs", "Effect": "Allow",
+      "Action": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"],
+      "Resource": "arn:aws:sqs:ap-southeast-2:<project-id>:lambda-jobs" },
+    { "Sid": "ReadInput", "Effect": "Allow", "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::cloudproj-input-<suffix>/lambda/*" },
+    { "Sid": "WriteOutput", "Effect": "Allow", "Action": "s3:PutObject",
+      "Resource": ["arn:aws:s3:::cloudproj-output-<suffix>/lambda/results/*",
+                   "arn:aws:s3:::cloudproj-output-<suffix>/lambda/attempts/*"] },
+    { "Sid": "Logs", "Effect": "Allow",
+      "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+      "Resource": "arn:aws:logs:ap-southeast-2:<project-id>:log-group:/aws/lambda/cloudproj-image-lambda:*" }
+  ]
+}
+\end{lstlisting}
+
+\begin{why}[Least privilege.]
+The managed policy \code{AWSLambdaSQSQueueExecutionRole} would also work but allows \emph{every} queue (\code{Resource: *}). Neither role has \code{s3:ListBucket}, so a missing input returns \emph{AccessDenied} instead of \emph{NotFound}; that message then retries into the DLQ, which is acceptable because inputs are never deleted mid-run. No access keys are ever placed in a container.
+\end{why}
+
+\section{Step 5 -- CloudWatch log groups}
+\menu{CloudWatch\gt Logs\gt Log groups\gt Create log group}, retention \textbf{1 week}: \code{/ecs/cloudproj-fargate} and \code{/aws/lambda/cloudproj-image-lambda}. The default retention is \emph{Never expire}. Creating the Lambda group in advance also means its role needs no \code{logs:CreateLogGroup} permission.
+
+\section{Step 6 -- Fargate path}
+\subsection{Cluster}
+\menu{ECS\gt Clusters\gt Create cluster}: name \code{cloudproj}, infrastructure \textbf{AWS Fargate (serverless)} only. Container Insights stays off until the scaling experiment.
+
+\subsection{Task definition}
+\menu{ECS\gt Task definitions\gt Create new task definition}:
+\begin{itemize}
+\item Family \code{cloudproj-fargate-worker}; launch type \textbf{AWS Fargate}; \textbf{Linux/X86\_64}.
+\item CPU \textbf{0.5 vCPU}, memory \textbf{1 GB}.
+\item Task role \code{cloudproj-fargate-task}; task execution role \code{cloudproj-ecs-execution}.
+\item Container \code{worker}, image \code{<registry>/image-worker-fargate:v1}, essential. \textbf{No port mappings} (delete the default port 80 row): it is a queue consumer, nobody connects to it.
+\item Logging: Amazon CloudWatch, \code{awslogs-group=/ecs/cloudproj-fargate}, \code{awslogs-region=ap-southeast-2}, \code{awslogs-stream-prefix=worker}; untick \emph{awslogs-create-group}.
+\end{itemize}
+\begin{center}\small
+\begin{tabular}{ll}
+\toprule
+\textbf{Environment variable} & \textbf{Value}\\
+\midrule
+\code{BACKEND} & \code{fargate}\\
+\code{INPUT\_BUCKET} & \code{cloudproj-input-<suffix>}\\
+\code{OUTPUT\_BUCKET} & \code{cloudproj-output-<suffix>}\\
+\code{QUEUE\_URL} & \code{https://sqs.ap-southeast-2.amazonaws.com/<project-id>/fargate-jobs}\\
+\code{VISIBILITY\_TIMEOUT} & \code{300}\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Service}
+\menu{Cluster cloudproj\gt Services\gt Create}:
+\begin{itemize}
+\item Launch type \textbf{FARGATE}, platform LATEST; application type \emph{Service}; task definition revision 1; name \code{fargate-worker}; desired tasks \textbf{1}.
+\item Networking: default VPC, \textbf{public} subnets only, new security group \code{cloudproj-worker-sg} with \textbf{no inbound rules}, default outbound; \textbf{Public IP: ON}.
+\item No load balancer; service auto scaling off (that is a later experiment).
+\end{itemize}
+\begin{why}[Why a public IP with no inbound rules.]
+The task must reach ECR, S3, SQS and CloudWatch. The alternatives are a NAT gateway (billed every hour, more than the whole project) or several VPC interface endpoints. A public IPv4 address costs a small hourly fee; with no inbound rules nothing can connect to the task.
+\end{why}
+\begin{okbox}[Expected result.]
+The task reaches \textbf{RUNNING} and its \emph{Logs} tab shows \code{"status": "worker\_started"}.
+\end{okbox}
+
+\section{Step 7 -- Lambda path}
+\subsection{Function}
+\menu{Lambda\gt Create function\gt Container image}: name \code{cloudproj-image-lambda}, image \code{image-worker-lambda:v1}, architecture \textbf{x86\_64}, existing role \code{cloudproj-lambda}. The console adds an ECR repository policy so Lambda can pull the image.
+
+\subsection{Configuration}
+\begin{itemize}
+\item General: memory \textbf{1024 MB}, timeout \textbf{1 min}, ephemeral storage 512 MB.
+\item Environment: \code{BACKEND=lambda}, \code{INPUT\_BUCKET}, \code{OUTPUT\_BUCKET} (no queue URL: the service delivers messages).
+\item Logging: log group \code{/aws/lambda/cloudproj-image-lambda}.
+\end{itemize}
+Lambda allocates CPU in proportion to memory, so 1024\,MB is also the CPU choice. This differs from Fargate's 0.5 vCPU and is disclosed in the report.
+
+\subsection{SQS trigger (event source mapping)}
+\menu{Add trigger\gt SQS\gt lambda-jobs}: batch size \textbf{1}, batch window \textbf{0}, \textbf{Report batch item failures: on}, \textbf{Maximum concurrency: 2} (the lowest value allowed).
+
+\begin{note}[Fairness.]
+With one Fargate task and up to two Lambda executions, capacity is not equal. For the head-to-head run, the Fargate baseline is run with \emph{desired tasks = 2}; the 1-vs-1 configuration is kept as a separate ``minimum capacity'' observation. Reserved concurrency of 1 was rejected because throttling would cause extra retries and DLQ moves.
+\end{note}
+
+\section{Step 8 -- Smoke tests}
+\begin{enumerate}
+\item \textbf{Success on both paths.} Upload a small JPEG to \code{fargate/smoke/img-001.jpg} and to \code{lambda/smoke/img-001.jpg}.
+\item \textbf{Watch it move.} \emph{Messages available} in SQS rises briefly; CloudWatch Logs shows \code{"status": "succeeded"} with a \code{job} value.
+\item \textbf{Check outputs.} \code{<backend>/results/<job>.json} exists in the output bucket, with \code{uploaded\_at}, \code{started\_at}, \code{committed\_at}, \code{processing\_ms}, and links to \code{thumbnail.jpg} (256\,px edge) and \code{resized.jpg} ($\leq 1600$\,px).
+\item \textbf{Rejection.} Upload a text file renamed \code{bad.jpg}; the manifest shows \code{"status": "rejected"}, \code{"reason": "image cannot be decoded"}.
+\item \textbf{Duplicate.} Upload the same file to the same key again. The log says \code{"status": "duplicate"} and the manifest is unchanged.
+\end{enumerate}
+From the manifest timestamps we can already compute the first latency figures, $L = t_c - t_u$ (\code{committed\_at} $-$ \code{uploaded\_at}) and $W = t_s - t_u$ (\code{started\_at} $-$ \code{uploaded\_at}). Screenshots of steps 2--4 are the seminar backup in case the classroom network fails.
+
+\subsection*{Troubleshooting}
+\begin{center}\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.33\linewidth}Y}
+\toprule
+\textbf{Symptom} & \textbf{Likely cause / where to look}\\
+\midrule
+Queue count stays $>0$, no logs & Fargate task not RUNNING (service \emph{Events}); Lambda trigger disabled or missing\\
+\code{CannotPullContainerError} & No route to ECR (public IP / subnet) or wrong execution role\\
+\code{ResourceInitializationError \ldots\ logs} & Log group name in the task definition is wrong\\
+\code{AccessDenied} in logs & Bucket name or prefix in the role policy does not match the uploaded key\\
+\code{unexpected bucket or key} & File uploaded to the wrong prefix or wrong env vars; retries 5$\times$ then DLQ\\
+Messages in a DLQ & \emph{Poll for messages} in the DLQ; find the job's stack trace in the logs\\
+Lambda ``image manifest not supported'' & Rebuild with \code{--provenance=false}, push a new tag, update the function\\
+Sudden Access Denied after it worked & Check spend status and spend limits in \menu{AWS Settings\gt Billing}\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Step 9 -- Pausing and cleanup}
+\textbf{Between sessions:} set the ECS service's desired tasks to \textbf{0} (the only time-billed resource) and disable the Lambda SQS trigger. Re-enable both before the next session. A rough idle cost while the Fargate task runs is
+\[
+C_{\text{fargate}} \approx t_{\text{run}} \cdot \big( 0.5\, p_{\text{vCPU-h}} + 1\, p_{\text{GB-h}} + p_{\text{IPv4-h}} \big),
+\]
+where the $p$ values are the current hourly rates for the Region; Lambda costs nothing while idle.
+
+\textbf{After the final demo} (save logs, screenshots and manifests first), delete in this order:
+\begin{enumerate}
+\item ECS service, then the cluster;
+\item Lambda function;
+\item ECR images and repositories;
+\item SQS queues;
+\item log groups;
+\item empty, then delete, both buckets;
+\item IAM roles and the security group.
+\end{enumerate}
+Finally search \menu{Resource Groups\gt Tag Editor} for \code{Project = cloud-image-proc} to confirm nothing is left.
+
+\end{document}

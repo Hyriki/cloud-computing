@@ -1,0 +1,41 @@
+\section{Implementation plan}
+\subsection{Technology and repository organization}
+The implementation will use Python, Pillow, Docker, AWS SDK for Python, and Terraform. Python and Pillow provide the shared transformation library. Terraform captures the buckets, queues, IAM roles, Lambda mapping, ECS service, and monitoring configuration. Both containers will target Linux x86-64 to reduce architecture differences.
+
+The planned source organization is:
+\begin{lstlisting}
+workers/
+  common/        # validation and transformation
+  lambda/        # SQS event handler
+  fargate/       # long-polling worker loop
+infrastructure/  # Terraform resources and outputs
+client/          # upload and status CLI
+experiments/     # manifests, load runner, analysis
+tests/           # correctness and failure cases
+docs/            # architecture and operating guide
+\end{lstlisting}
+Dependencies and container image digests must be recorded with each experiment. Building on an ARM laptop requires an explicitly selected Linux x86-64 image target.
+
+\subsection{Initial compute configuration}
+The pilot uses one Fargate task with 0.5 vCPU and 1 GiB memory and a Lambda function with 1024 MiB memory. Each processes one image per invocation or worker iteration. The Lambda timeout begins at 60 seconds, and its queue visibility timeout begins at 360 seconds with a zero batching window. Pilot measurements will determine whether these settings safely cover the largest input.
+
+These are initial settings for feasibility testing, not equivalent hardware allocations. A fair report will disclose that Lambda CPU allocation depends on memory and that task concurrency is not identical to function concurrency. The first comparison uses a fixed configuration, then explores scaling separately.
+
+\subsection{Interfaces}
+The CLI exposes upload, status, and benchmark commands. Upload takes an image path, backend, and experiment ID and returns the job ID and source key. Status takes a job ID and backend and returns the committed result or an unresolved state. Benchmark reads a manifest containing image hashes and upload scheduling information.
+
+The worker consumes the native S3 event inside the SQS message. It URL-decodes the key and ignores S3 test notifications safely. Outputs include a thumbnail JPEG, resized JPEG, and JSON manifest. Manifest fields include schema version, backend, experiment ID, job ID, source key, attempt ID, output keys, dimensions, sizes, status, and timing values. JSON timestamps use UTC. Durations within a worker use a monotonic clock.
+
+\subsection{Scaling experiment}
+The baseline holds Fargate at one task. The scaling variant sets a minimum of one and maximum of three during the experiment. The initial target is a 30-second acceptable queue delay divided by the pilot's average processing time, expressed as a backlog-per-task target.\cite{ecsscaling} Container Insights and the associated cost are included.
+
+The Lambda mapping uses bounded concurrency, initially capped at three for the scaling trial and configured against the account's available quota. Results describe bounded deployments, not unlimited provider capacity. The load run must last long enough for the configured scaling evaluation periods to act. Tiny images may complete before Fargate scales; that is a valid observation and will not be hidden by artificial processing delays.
+
+After tests, automatic scaling is suspended or its minimum reduced before setting desired tasks to zero. This prevents the autoscaling minimum from restarting an apparently stopped service. The next run explicitly restores the trial configuration. Startup trials report task launch and Lambda initialization separately.
+
+\subsection{Implementation stages}
+First, complete and test the local processor. Second, deploy storage and the Lambda path. Third, deploy the Fargate worker using the same library. Fourth, add manifests, failure handling, and telemetry. Fifth, add the benchmark runner and bounded scaling. A browser interface is considered only after both paths pass correctness and recovery checks.
+
+\subsection{Operational controls}
+Set log retention to seven days for the initial experiment and apply lifecycle rules to temporary objects. Keep resource names and tags consistent. Save experiment data before cleanup. Destroy cloud resources using Terraform after the final demonstration, handling nonempty buckets intentionally. Budget alerts provide notification, not a hard spending cap; the project will not assume that an alert automatically stops resources.
+

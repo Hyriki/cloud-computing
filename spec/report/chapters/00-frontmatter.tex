@@ -1,0 +1,22 @@
+\section*{Document status and authorship}
+\addcontentsline{toc}{section}{Document status and authorship}
+This report develops the planning direction into a technical proposal. The seminar investigates AWS Fargate. The mini-project proposes an image-processing pipeline and compares Fargate with AWS Lambda. It describes intended behavior, implementation choices, experiments, and acceptance criteria. It does not claim that the system has been implemented or that either service has achieved measured performance.
+\planned
+
+The course brief permits groups of up to three students. Names, student IDs, and class information remain editable in \texttt{metadata.tex}. Actual contribution percentages should be recorded after the work is complete.
+\begin{center}
+\begin{tabularx}{\linewidth}{lYY}
+\toprule
+Member & Student ID & Planned responsibility\\
+\midrule
+{[Student name]} & {[Student ID]} & Initial owner of the proposal; allocation to be confirmed\\
+\bottomrule
+\end{tabularx}
+\end{center}
+\section*{Abstract}
+\addcontentsline{toc}{section}{Abstract}
+Cloud applications often receive uneven workloads. A fixed pool of servers can waste capacity when demand is low and accumulate a queue when demand rises. Managed container and function services offer different ways to address this problem. This proposal links a seminar on AWS Fargate with a mini-project that processes images through Amazon S3 and Amazon SQS using either a Fargate container worker or an AWS Lambda function.
+
+The seminar explains container execution, orchestration, networking, permissions, scaling, and cost. The project uses a shared Python processing library to produce thumbnails and compressed images, then compares two isolated deployment paths under equivalent workloads. The evaluation will measure completion latency, throughput, queue delay, failure recovery, and estimated cost. It will explicitly distinguish warm service behavior from startup behavior and keep deployment settings reproducible. The expected contribution is a working cloud prototype and a qualified recommendation for the tested workloads, rather than a general claim that one compute service is always superior.
+\clearpage
+

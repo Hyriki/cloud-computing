@@ -1,0 +1,208 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{seminar}
+\renewcommand{\doctitle}{AWS Components and Rationale}
+\newcommand{\comp}[3]{% name, color, tagline
+  \Needspace{9\baselineskip}\begin{tcolorbox}[enhanced,colback=#2!6,colframe=#2,boxrule=0.6pt,arc=2pt,left=8pt,right=8pt,top=4pt,bottom=4pt]
+  {\large\bfseries\color{cloudnavy}#1}\hfill{\small\color{midgray}#3}
+  \end{tcolorbox}}
+\newcommand{\facet}[1]{\par\smallskip\textbf{\color{cloudblue}#1}\quad}
+\begin{document}
+
+\makedoctitle{AWS Components and Why We Use Them}{Every service in the system: what it is, what it does here, and why it was chosen}{Document 3 of 3 \quad$\cdot$\quad Companion documents: \emph{1 -- System Pipeline}, \emph{2 -- Setup Guide} \quad$\cdot$\quad October 2026}
+
+\section{The components in one picture}
+The system answers one question: \emph{for a bursty image-processing workload, how do a long-running serverless container (ECS on Fargate) and an event-driven function (AWS Lambda) compare in latency, throughput, reliability and cost?} Every component below either carries the work, keeps it reliable, keeps it secure, or lets us measure it.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[
+  L/.style={font=\small\bfseries,text=midgray,anchor=east,align=right},
+  c/.style={svc=#1,text width=26mm,minimum height=9mm,font=\scriptsize},
+  c/.default=cloudnavy]
+\node[L] at (-0.2,3.6) {Storage};
+\node[L] at (-0.2,2.4) {Messaging};
+\node[L] at (-0.2,1.2) {Compute};
+\node[L] at (-0.2,0.0) {Packaging};
+\node[L] at (-0.2,-1.2) {Security \&\\network};
+\node[L] at (-0.2,-2.4) {Operations};
+\node[c=awsorange] at (1.6,3.6) {S3 input bucket};
+\node[c=awsorange] at (4.9,3.6) {S3 output bucket};
+\node[c=cloudblue] at (1.6,2.4) {S3 event notifications};
+\node[c=cloudblue] at (4.9,2.4) {SQS job queues};
+\node[c=cloudblue] at (8.2,2.4) {SQS dead-letter queues};
+\node[c=fargatec] at (1.6,1.2) {ECS cluster \& service};
+\node[c=fargatec] at (4.9,1.2) {AWS Fargate};
+\node[c=lambdac] at (8.2,1.2) {AWS Lambda};
+\node[c=lambdac] at (11.5,1.2) {Event source mapping};
+\node[c] at (1.6,0.0) {Docker images};
+\node[c] at (4.9,0.0) {Amazon ECR};
+\node[c=midgray] at (8.2,0.0) {CodeBuild (optional)};
+\node[c=warnred] at (1.6,-1.2) {IAM roles \& policies};
+\node[c=warnred] at (4.9,-1.2) {VPC, subnets, SG};
+\node[c=warnred] at (8.2,-1.2) {Encryption (SSE)};
+\node[c=okgreen] at (1.6,-2.4) {CloudWatch Logs};
+\node[c=okgreen] at (4.9,-2.4) {CloudWatch metrics};
+\node[c=okgreen] at (8.2,-2.4) {Budgets \& tags};
+\end{tikzpicture}
+\caption{Components grouped by responsibility.}
+\end{figure}
+
+\section{Storage}
+
+\comp{Amazon S3 -- input and output buckets}{awsorange}{object storage}
+\facet{What it is.} Durable, highly available object storage. Data is stored as objects under keys in buckets and accessed over HTTPS APIs.
+\facet{Role here.} The \textbf{input bucket} receives uploads under \code{fargate/} and \code{lambda/}. The \textbf{output bucket} holds the generated thumbnails and resized images under \code{<backend>/attempts/} and the job manifests under \code{<backend>/results/}.
+\facet{Why.}
+\begin{itemize}
+\item \emph{Native event source:} S3 can emit an event for every new object, so uploading \emph{is} submitting a job; no separate API is needed.
+\item \emph{Conditional writes:} \code{PutObject} with \code{If-None-Match: *} creates an object only if it does not exist. This one feature gives us an atomic ``commit'' and makes duplicate deliveries harmless (Document~1, \S6).
+\item \emph{Two buckets, not one:} if outputs were written to the input bucket they could trigger new events -- an infinite and billed loop.
+\item \emph{Security defaults:} Block Public Access on, ACLs disabled, SSE-S3 encryption at rest.
+\end{itemize}
+\facet{Alternatives.} A database (DynamoDB) for manifests would add a service without adding value: S3 conditional writes already provide the needed atomicity. EFS is file storage for mounted volumes and does not emit object events.
+
+\section{Messaging}
+
+\comp{S3 event notifications}{cloudblue}{event routing}
+\facet{Role here.} Two rules on the input bucket route \emph{ObjectCreated} events by prefix: \code{fargate/}$\,\rightarrow$\,\code{fargate-jobs}, \code{lambda/}$\,\rightarrow$\,\code{lambda-jobs}.
+\facet{Why.} Prefix-based routing gives two \emph{isolated} paths with identical triggering, so the comparison is fair. We send to SQS rather than invoking Lambda directly so that both backends have the same buffer in front of them. (EventBridge could also route events, but it adds a hop and latency without a benefit here.)
+
+\comp{Amazon SQS -- job queues}{cloudblue}{message queue}
+\facet{What it is.} A fully managed message queue. Producers send messages; consumers receive, process and delete them. A received message is hidden for a \emph{visibility timeout} and reappears if not deleted.
+\facet{Role here.} One Standard queue per backend buffers the S3 events between upload and processing.
+\facet{Why.}
+\begin{itemize}
+\item \emph{Decoupling and buffering:} a burst of 500 uploads becomes a queue of 500 messages; workers drain it at their own pace, and the queue depth is a natural autoscaling signal.
+\item \emph{Automatic retry:} if a worker crashes, its message simply becomes visible again after the timeout. No retry code is needed.
+\item \emph{Pull model for both backends:} the Fargate worker polls it directly; Lambda polls it through an event source mapping.
+\item \emph{Standard vs FIFO:} S3 notifications can only target Standard queues, and we do not need ordering. Standard is at-least-once, which the application handles with idempotent commits.
+\end{itemize}
+\facet{Key settings.} Long polling 20\,s (fewer empty, billed receives). Visibility 5\,min for Fargate; 6\,min for Lambda, following the rule $V \ge 6\,T_\lambda$ with $T_\lambda = 60$\,s.
+
+\comp{Amazon SQS -- dead-letter queues}{cloudblue}{failure isolation}
+\facet{Role here.} \code{fargate-dlq} and \code{lambda-dlq} receive any message that has been received 5 times without being deleted; messages are kept 14 days.
+\facet{Why.} Without a DLQ a ``poison'' message would loop forever, wasting compute and hiding real failures. With it, failures are counted and kept for inspection, which the evaluation needs (failed jobs are reported separately, never silently dropped).
+
+\section{Compute}
+
+\comp{Amazon ECS -- cluster, task definition, service}{fargatec}{container orchestration}
+\facet{What it is.} AWS's container orchestrator. A \emph{task definition} is the blueprint (image, CPU, memory, roles, env vars, logging); a \emph{task} is a running copy; a \emph{service} keeps a desired number of tasks running and replaces failed ones; a \emph{cluster} groups them.
+\facet{Role here.} Cluster \code{cloudproj}, task definition \code{cloudproj-fargate-worker} (0.5 vCPU, 1\,GB), service \code{fargate-worker} with 1 (or 2) desired tasks.
+\facet{Why.} ECS is the simplest way to run containers on AWS and integrates directly with Fargate, IAM, CloudWatch and Application Auto Scaling. Kubernetes (EKS) would add a control-plane fee and much more configuration for a single worker.
+
+\comp{AWS Fargate}{fargatec}{serverless containers \quad$\cdot$\quad the seminar topic}
+\facet{What it is.} A launch type for ECS (and EKS) that runs each task on AWS-managed infrastructure. We choose CPU and memory per task; AWS provides, patches and isolates the underlying host. Billing is per second for the requested vCPU and memory while the task runs.
+\facet{Role here.} Runs the long-lived worker container that polls \code{fargate-jobs} in a loop.
+\facet{Why.}
+\begin{itemize}
+\item \emph{No servers to manage}, unlike ECS on EC2, where we would size, patch and scale an instance fleet.
+\item \emph{No time limit} and full control over the container: suitable for long or heavy jobs, and the process stays warm between jobs (no per-job cold start).
+\item \emph{Trade-off we want to measure:} it costs money for every second it runs, even when the queue is empty, and scaling up means starting new tasks (tens of seconds).
+\end{itemize}
+
+\comp{AWS Lambda}{lambdac}{functions as a service}
+\facet{What it is.} Runs code in response to events. AWS creates execution environments on demand, scales them automatically and bills per request plus memory $\times$ duration (GB-seconds). CPU is allocated in proportion to the configured memory. Maximum run time is 15 minutes.
+\facet{Role here.} Function \code{cloudproj-image-lambda} (container image, 1024\,MB, 60\,s timeout) processes messages from \code{lambda-jobs}.
+\facet{Why.} It is the natural comparison point for Fargate: \emph{zero cost when idle} and very fast scaling, at the price of cold starts and execution limits. Packaging it as a \emph{container image} lets it use exactly the same Python version, Pillow build and shared code as the Fargate image.
+
+\comp{Lambda event source mapping}{lambdac}{SQS $\rightarrow$ Lambda}
+\facet{Role here.} A Lambda-managed poller reads \code{lambda-jobs} and invokes the function with batch size 1. \emph{Report batch item failures} is on, and \emph{maximum concurrency} is 2.
+\facet{Why.} AWS does the polling, scaling and message deletion; our handler only returns the IDs of failed messages, so successes are never re-run. Maximum concurrency caps how many copies run at once, which keeps the capacity comparable with the Fargate service.
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{lYYY}
+\toprule
+ & \textbf{ECS on Fargate} & \textbf{ECS on EC2} & \textbf{Lambda}\\
+\midrule
+Unit & Container task & Container on our instances & Function invocation\\
+Servers to manage & None & Instance fleet & None\\
+Idle cost & Billed while task runs & Billed while instances run & None\\
+Scaling speed & Tens of seconds per task & Slower if new instances needed & Fast; cold starts possible\\
+Time limit & None & None & 15 minutes\\
+Best fit & Steady or long jobs, full control & Large steady fleets, special hardware & Short, sporadic, bursty jobs\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Packaging}
+
+\comp{Docker container images}{cloudnavy}{packaging}
+\facet{Role here.} Two images built from one source tree: \code{fargate/Dockerfile} (Python 3.12 slim, runs \code{worker.py} as a non-root user) and \code{lambda/Dockerfile} (AWS Lambda Python 3.12 base, handler \code{handler.handler}). Both copy the same \code{common/} folder and install the same pinned \code{requirements.txt}.
+\facet{Why.} Pillow contains native code; a container guarantees identical binaries on both backends (requirement: \emph{same processing library}). Images are built for \code{linux/amd64} so both paths run on x86-64.
+
+\comp{Amazon ECR}{cloudnavy}{container registry}
+\facet{What it is.} A private, managed Docker registry inside the AWS account.
+\facet{Role here.} Repositories \code{image-worker-fargate} and \code{image-worker-lambda}, tag \code{v1}.
+\facet{Why.} Lambda container images \emph{must} come from ECR in the same Region, and ECS pulls from it with IAM authentication (no registry passwords). \emph{Immutable tags} guarantee that \code{v1} always means the exact image that was measured; \emph{scan on push} reports known vulnerabilities.
+
+\comp{AWS CodeBuild (optional)}{midgray}{managed builds}
+\facet{Role here.} \code{buildspec.yml} defines a reproducible cloud build of both images. It is ready but unused, because the project's CodeBuild concurrency quota is 0; images are currently built on a laptop with \code{build-and-push.sh}.
+
+\section{Security and networking}
+
+\comp{AWS IAM -- roles and policies}{warnred}{identity and access}
+\facet{What it is.} IAM decides which identity may call which API on which resource. A \emph{role} is an identity that a service assumes and that receives short-lived credentials automatically.
+\facet{Role here.} Three service roles:
+\begin{center}\small
+\begin{tabularx}{\linewidth}{lY}
+\toprule
+\code{cloudproj-ecs-execution} & Used by \emph{ECS itself} to pull the image from ECR and send logs\\
+\code{cloudproj-fargate-task} & Used by \emph{our Fargate code}: receive/delete on \code{fargate-jobs}, read \code{input/fargate/*}, write \code{output/fargate/results/*} and \code{attempts/*}\\
+\code{cloudproj-lambda} & Used by \emph{our Lambda code}: the same, for the \code{lambda} queue and prefixes, plus writing its log stream\\
+\bottomrule
+\end{tabularx}
+\end{center}
+\facet{Why.} \emph{Least privilege}: each path can only touch its own queue and prefixes, so a bug in one cannot overwrite the other's results. Separating the execution role from the task role keeps ECS's infrastructure permissions away from the application. No access keys exist anywhere in the code or images. Queue \emph{resource policies} additionally allow only our input bucket in our account to send messages (preventing the ``confused deputy'' problem).
+
+\comp{Amazon VPC -- subnets, security group, public IP}{warnred}{networking}
+\facet{Role here.} The Fargate task runs in a public subnet of the default VPC with a public IPv4 address and security group \code{cloudproj-worker-sg} that has \textbf{no inbound rules}. Lambda needs no VPC configuration at all.
+\facet{Why.} The task only makes \emph{outbound} calls to ECR, S3, SQS and CloudWatch. A NAT gateway would cost more per hour than the whole project; VPC interface endpoints would need several paid endpoints. A public IP with no inbound rules is the cheapest secure option for a teaching deployment; the production alternative (private subnets with endpoints) is discussed in the report.
+
+\comp{Encryption at rest}{warnred}{data protection}
+\facet{Role here.} SSE-S3 on both buckets and SSE-SQS on all queues.
+\facet{Why.} Encryption on by default at no extra cost. SSE-SQS (not the AWS-managed KMS key) is required, because S3 cannot publish to queues encrypted with \code{aws/sqs}.
+
+\section{Operations}
+
+\comp{Amazon CloudWatch Logs}{okgreen}{logging}
+\facet{Role here.} Log groups \code{/ecs/cloudproj-fargate} and \code{/aws/lambda/cloudproj-image-lambda}, 7-day retention. Each worker writes one JSON line per job (\code{backend}, \code{job}, \code{attempt}, \code{status}, \code{processing\_ms}).
+\facet{Why.} Both ECS (\code{awslogs} driver) and Lambda send stdout here automatically, so debugging and the live demo need no extra tooling. Structured JSON lines can be searched with Logs Insights. Explicit retention avoids the default \emph{never expire}.
+
+\comp{Amazon CloudWatch metrics}{okgreen}{monitoring}
+\facet{Role here.} Built-in metrics: SQS \code{ApproximateNumberOfMessagesVisible} and age of oldest message, Lambda invocations, duration, errors and concurrency, ECS task count (Container Insights only for the scaling experiment).
+\facet{Why.} Queue depth per task is the signal AWS recommends for scaling queue workers:
+\[
+\text{backlog per task} = \frac{\texttt{ApproximateNumberOfMessagesVisible}}{\text{running task count}},
+\]
+which a target-tracking policy can keep near an acceptable value. Precise per-job timings come from the manifests, not from CloudWatch.
+
+\comp{AWS Budgets and cost-allocation tags}{okgreen}{cost control}
+\facet{Role here.} A zero-spend or small monthly budget sends alerts; every resource carries the tag \code{Project = cloud-image-proc}.
+\facet{Why.} A budget only warns; scaling the ECS service to 0 is the actual cost control. Tags let Cost Explorer split costs per path and let Tag Editor find leftovers before cleanup. The evaluation's normalised cost,
+\[
+C_{\text{per }1000} = 1000 \cdot \frac{C_{\text{compute}} + C_{\text{support}}}{N_{\text{successful}}},
+\]
+depends on being able to attribute these charges.
+
+\Needspace{20\baselineskip}
+\section{Summary table}
+\begin{center}\small
+\begin{tabularx}{\linewidth}{>{\bfseries}lYY}
+\toprule
+Component & Job in this system & Main reason for choosing it\\
+\midrule
+S3 & Inputs, outputs, manifests & Native upload events; conditional writes for idempotent commit\\
+S3 notifications & Route uploads by prefix & Identical, isolated triggering for both paths\\
+SQS + DLQ & Buffer, retry, isolate failures & Decoupling, automatic redelivery, poison-message protection\\
+ECS + Fargate & Long-running container worker & No servers, no time limit, the seminar subject\\
+Lambda + ESM & Event-driven function worker & No idle cost, fast scaling; the comparison point\\
+Docker + ECR & Identical packaging, private registry & Same binaries on both paths; immutable, scanned images\\
+IAM & Per-path least-privilege roles & No keys in code; one path cannot affect the other\\
+VPC / SG / public IP & Outbound-only networking & Cheapest secure option without NAT\\
+CloudWatch & Logs, metrics, scaling signal & Built into both ECS and Lambda\\
+Budgets + tags & Cost alerts and attribution & Needed for the cost evaluation and cleanup\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\end{document}

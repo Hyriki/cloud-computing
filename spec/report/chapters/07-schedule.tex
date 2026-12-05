@@ -1,0 +1,41 @@
+\section{Schedule, deliverables, and risk management}
+\subsection{Milestones}
+\begin{longtable}{p{28mm}p{86mm}p{22mm}}
+\toprule
+Period & Planned outcome & Checkpoint\\
+\midrule
+9 October & Submit seminar topic and project introduction. Confirm registration and names. & Proposal\\
+10--18 October & Local processor, pinned dependencies, Docker build, correctness tests. & Local demo\\
+19 Oct.--1 Nov. & S3, separate SQS paths, Lambda and Fargate deployments. & Cloud MVP\\
+2--15 November & Retry behavior, manifests, DLQ tests, metrics, bounded scaling. & Recovery demo\\
+16--29 November & Repeat experiments and export logs, measurements, and costs. & Data complete\\
+30 Nov.--6 Dec. & Analyze results and write the measured-results chapters. Prepare seminar and final slides. & Draft package\\
+7--11 December & Rehearse, record, verify instructions, and submit ahead of the 12 December deadline. & Submission\\
+\bottomrule
+\caption{Proposed schedule aligned with the course deadline.}
+\end{longtable}
+The lecturer's assigned seminar slot during weeks 12--14 takes precedence over this internal schedule. A minimal worker demonstration should be recorded as soon as the cloud MVP is stable.
+
+\subsection{Deliverables}
+The seminar package contains its full slide deck and presentation video. The project package contains source code, infrastructure definitions, deployment and cleanup instructions, experimental inputs and exported measurements, final report, presentation slides, and a demonstration video link. This report and the ten-slide combined introduction are proposal materials that precede those final outputs.
+
+\subsection{Team organization}
+For a solo project, the CLI demonstration and experimental analysis take priority over a browser dashboard. In a two-person team, one member can own shared processing and Fargate while the other owns Lambda and infrastructure. Both review experiments and writing. In a three-person team, the third member can own the client, load runner, and analysis. Contribution records should reflect actual completed work rather than preset equal percentages.
+
+\subsection{Risks and responses}
+\begin{tabularx}{\linewidth}{p{31mm}Y}
+\toprule
+Risk & Planned response\\
+\midrule
+Account permissions or quotas & Verify ECS, ECR, Lambda, SQS, S3, IAM and budget access before implementation. Record actual quotas.\\
+Unexpected cost & Bound compute capacity, keep trials short, stop services correctly, and retain a cleanup checklist.\\
+Scaling invisible in short tests & Report the limitation and add a longer legitimate workload within the budget.\\
+Inconsistent comparison & Pin software and input manifests, record all settings, and distinguish compute allocation.\\
+Scope growth & Defer browser UI, authentication, AI, and extra cloud platforms.\\
+Live demo failure & Keep a successful recording and readable screenshots.\\
+\bottomrule
+\end{tabularx}
+
+\subsection{Submission checklist}
+Before submission, replace student and class placeholders, verify the video links, rebuild the report with resolved references, and rerun the documented setup. Remove credentials and account-sensitive values from shared files. Ensure every claimed result has a corresponding measurement record. Export presentation files and keep a local backup.
+

@@ -1,0 +1,151 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{seminar}
+\renewcommand{\doctitle}{Seminar Workflow}
+\begin{document}
+
+\makedoctitle{Seminar Workflow}{From preparation to the live demo and clean-up: how the team runs the AWS Fargate seminar}{Folder \code{seminar/} \quad$\cdot$\quad Companion files: \code{seminar/README.md}, \code{app/demo/RUNBOOK.md}, slide deck in \code{spec/deliverables/} \quad$\cdot$\quad December 2026}
+
+\section{The workflow at a glance}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[node distance=5mm and 5mm]
+\node[svc] (learn) {\stepn{1} Learn\\\scriptsize read handouts};
+\node[svc, right=of learn] (mat) {\stepn{2} Materials\\\scriptsize slides + handouts};
+\node[svc=awsorange, right=of mat] (env) {\stepn{3} Demo setup\\\scriptsize AWS resources};
+\node[svc=awsorange, below=12mm of env] (reh) {\stepn{4} Rehearse\\\scriptsize + record backup};
+\node[svc=awsorange, left=of reh] (day) {\stepn{5} Seminar day\\\scriptsize talk + live demo};
+\node[svc=okgreen, left=of day] (after) {\stepn{6} After\\\scriptsize clean up, update};
+\draw[flow] (learn) -- (mat);
+\draw[flow] (mat) -- (env);
+\draw[flow] (env) -- (reh);
+\draw[flow] (reh) -- (day);
+\draw[flow] (day) -- (after);
+\draw[dflow] (reh.north west) -- node[lbl,above left]{fix slides} (mat.south);
+\end{tikzpicture}
+\caption{Orange steps use the AWS project in \code{ap-southeast-2 (Sydney)} and can cost money.}
+\end{figure}
+
+The seminar is about 30 minutes: roughly 18 minutes of talk on AWS Fargate and 12 minutes of live demo. The demo uses the mini-project in \code{app/}, so the seminar and the project share one AWS setup.
+
+\section{Step 1 -- Learn the material}
+
+Every presenter reads the three handouts in this order, so anyone can answer questions on any part:
+
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+\textbf{Handout} & \textbf{What you should be able to explain afterwards} \\
+\midrule
+1 -- System Pipeline & The life of one job: upload $\rightarrow$ S3 event $\rightarrow$ SQS $\rightarrow$ worker $\rightarrow$ outputs $\rightarrow$ manifest commit $\rightarrow$ delete message. Retries, DLQ, duplicates, what we measure. \\
+2 -- Setup Guide & The build order of all AWS resources and why each setting is chosen (visibility timeout, immutable tags, least-privilege roles). \\
+3 -- AWS Components & What Fargate, ECS, ECR, Lambda, S3, SQS, IAM and CloudWatch each do here, and why they were chosen over alternatives. \\
+\bottomrule
+\end{tabularx}
+
+\begin{why}[Key messages to land]
+Fargate runs containers without servers to manage, each task in its own micro-VM. Scaling from zero takes 1--2 minutes; Lambda starts in milliseconds. Once running, Fargate keeps up, and one warm task closes the gap. Choose by workload shape, not by code: the same container code ran on both.
+\end{why}
+
+\section{Step 2 -- Prepare the materials}
+
+\begin{itemize}
+\item \textbf{Slides.} Edit \code{spec/presentation/AWS\_Fargate\_updated.pptx}. When a version is final, copy it to \code{spec/deliverables/Seminar-AWS-Fargate.pptx}.
+\item \textbf{Handouts.} Edit the LaTeX in \code{seminar/latex/} and rebuild with LuaLaTeX (the style uses \code{fontspec}):
+\begin{lstlisting}[language=bash]
+cd seminar/latex
+latexmk -lualatex 01-system-pipeline.tex 02-setup-guide.tex 03-aws-components.tex
+\end{lstlisting}
+Copy the new PDFs to \code{seminar/handouts/} and to \code{spec/deliverables/} (\code{Seminar-1-\ldots}, \code{Seminar-2-\ldots}, \code{Seminar-3-\ldots}).
+\item \textbf{Split the talk.} Agree who presents which part (for example: Fargate concepts, our architecture, live demo, wrap-up) and write the names on the title slide.
+\item Commit each change on a branch and open a pull request, as for code. Binary files (\code{.pptx}) cannot be merged, so only one person edits the deck at a time; say so in the team chat.
+\end{itemize}
+
+\section{Step 3 -- Set up the demo environment}
+
+There are two demos. Pick according to what is already built:
+
+\begin{tabularx}{\linewidth}{@{}lYY@{}}
+\toprule
+ & \textbf{Minimal demo} (\code{seminar/demo/}) & \textbf{Full demo} (\code{app/}) \\
+\midrule
+Shows & S3 $\rightarrow$ SQS $\rightarrow$ one Fargate service $\rightarrow$ S3 & Fargate autoscaling 0--5 tasks, Fargate vs Lambda race, failure handling \\
+Guide & \code{seminar/demo/README.md} (Vietnamese) & \code{app/docs/console-setup.md}, then \code{app/demo/RUNBOOK.md} \\
+Setup time & shorter (one backend, fewer resources) & about 1.5--2 hours the first time \\
+Use when & learning Fargate, or as a fallback & the real seminar (\textbf{planned}) \\
+\bottomrule
+\end{tabularx}
+
+For the full demo, check that these exist in the AWS console (all in \code{ap-southeast-2}):
+\begin{itemize}
+\item ECS service \code{cloudproj / fargate-worker} with 0--5 tasks and the two alarms \code{cloudproj-fargate-backlog-high} and \code{cloudproj-fargate-queue-empty}.
+\item Lambda \code{cloudproj-image-lambda} with an SQS trigger and maximum concurrency 5 (fair against 5 Fargate tasks).
+\item CloudWatch dashboard \code{cloudproj-seminar}, and Container Insights on for cluster \code{cloudproj}.
+\item In CloudShell: \code{app/demo/seminar\_demo.py} uploaded and \code{pip install --user pillow} done.
+\end{itemize}
+
+\section{Step 4 -- Rehearse and record a backup}
+
+\begin{enumerate}
+\item Run the whole talk at least once with a timer, including the demo, using the script in \code{app/demo/RUNBOOK.md}.
+\item Record the screen (dashboard + CloudShell) during a good rehearsal run. If the classroom network fails, play this recording instead.
+\item Note the run IDs and the numbers from \code{seminar\_demo.py report}; they are the fallback figures for the slides.
+\end{enumerate}
+
+\begin{note}[Reference numbers, 30 Nov test run, 40 images each, cold start]
+Fargate from 0 tasks: makespan $\approx$ 215\,s, p50 upload-to-result $\approx$ 205\,s. Lambda (max 5): makespan $\approx$ 19\,s, p50 $\approx$ 1\,s. Average work per image $\approx$ 370\,ms vs 310\,ms. Fargate's time is almost all waiting to start; that is the lesson, not a bug.
+\end{note}
+
+\section{Step 5 -- Seminar day}
+
+\subsection{20--30 minutes before}
+SQS metrics go quiet on idle queues and can take up to 15 minutes to wake up, which would delay scaling on stage. Warm them up:
+\begin{lstlisting}[language=bash]
+python3 seminar_demo.py burst --backend fargate --count 5
+\end{lstlisting}
+Check on the dashboard that the service scaled up and back to 0. Leave the dashboard open (refresh 10\,s, range 30\,min), plus a CloudShell tab and the ECS service page.
+
+\subsection{Live demo script (about 12 minutes)}
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+\textbf{Time} & \textbf{Do} \\
+\midrule
+0:00 & Architecture slide, then the dashboard: 0 tasks, nothing running, costs nothing. \\
+1:00 & \code{python3 seminar\_demo.py race --count 100}: same 100 photos to both backends. \\
+1:30 & Lambda concurrency jumps, its queue drains in about 30\,s. \\
+2:00 & Fargate queue at 100, alarm turns red, desired tasks $\rightarrow$ 5. \\
+3:30 & ECS $\rangle$ service $\rangle$ Tasks: 5 tasks go PROVISIONING $\rightarrow$ RUNNING. \\
+4:30 & \textbf{Resilience:} stop one running task by hand. \\
+5:00 & ECS starts a replacement; the DLQ stays at 0, no job is lost. \\
+6:00 & \code{python3 seminar\_demo.py report <run-id>}: read makespan, p50, average work. \\
+7:00 & \code{python3 seminar\_demo.py poison --backend fargate}: bad input is rejected with a reason. \\
+8:00 & Queue empty, \code{queue-empty} alarm fires, tasks scale back to 0. \\
+9:00 & Optional warm round: \code{warm on} (started at 6:00), \code{race --count 100}, \code{warm off}. \\
+10:00 & Wrap-up slide: when to pick Lambda and when to pick Fargate. \\
+\bottomrule
+\end{tabularx}
+
+\subsection{If something goes wrong}
+\begin{itemize}
+\item Fargate does not scale after 3 minutes: the queue metrics are still waking up. Keep talking; it will come.
+\item Tasks stuck in PROVISIONING or STOPPED: ECS $\rangle$ service $\rangle$ Events, and the stopped task's \emph{Stopped reason}.
+\item Lambda results missing: CloudWatch Logs \code{/aws/lambda/cloudproj-image-lambda} and the \code{lambda-dlq} queue.
+\item Sudden \code{AccessDenied} on things that worked: check spend status in AWS Settings $\rangle$ Billing.
+\item Network down: switch to the recorded backup.
+\end{itemize}
+
+\needspace{8\baselineskip}
+\section{Step 6 -- After the seminar}
+
+\begin{enumerate}
+\item \code{python3 seminar\_demo.py warm off} if a warm task was used.
+\item ECS $\rangle$ cluster \code{cloudproj} $\rangle$ Update cluster $\rangle$ turn Container Insights \textbf{off} (it has a small ongoing cost).
+\item Check the Fargate service is at 0 tasks. Keep the rest if the mini-project still needs it; otherwise follow the clean-up order in \code{app/docs/console-setup.md}, section 9.
+\item Save the demo numbers, screenshots and the recording; add the results to the report (\code{spec/report/}) and rebuild \code{spec/deliverables/Cloud-Report-Proposal.pdf}.
+\item Write down questions the audience asked and fix the slides or handouts where the answer was unclear.
+\end{enumerate}
+
+\begin{warn}[Cost]
+A budget only alerts; it does not stop spending. The Fargate service and Container Insights are the parts that cost money; never leave tasks running overnight just for a demo.
+\end{warn}
+
+\end{document}

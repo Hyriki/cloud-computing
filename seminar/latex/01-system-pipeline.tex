@@ -1,0 +1,247 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{seminar}
+\renewcommand{\doctitle}{System Pipeline}
+\begin{document}
+
+\makedoctitle{How the System Works}{The end-to-end pipeline: from an image upload to a committed result}{Document 1 of 3 \quad$\cdot$\quad Companion documents: \emph{2 -- Setup Guide}, \emph{3 -- AWS Components and Rationale} \quad$\cdot$\quad October 2026}
+
+\section{The one-paragraph version}
+A user uploads an image to a private Amazon S3 \emph{input} bucket. S3 announces the new object by sending an event message into an Amazon SQS queue. A worker takes the message from the queue, downloads the image, checks that it is a real JPEG or PNG, produces a 256\,px thumbnail and a resized copy of at most 1600\,px, and writes both into a separate S3 \emph{output} bucket. Finally the worker writes a small JSON \emph{manifest} that acts as the ``commit'' of the job, and only then removes the message from the queue. The system runs this pipeline twice, side by side: once with a long-running container on \textbf{ECS Fargate} and once with an event-triggered \textbf{AWS Lambda} function, so the two compute models can be compared on identical work.
+
+\section{Architecture at a glance}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\node[svc,minimum width=17mm] (user) at (0,0) {Upload\\client};
+\node[svc=awsorange,minimum height=30mm,minimum width=25mm] (in) at (3.0,0) {\textbf{S3 input}\\\textbf{bucket}\\[3pt]\scriptsize private\\[3pt]\scriptsize\code{fargate/\ldots}\\\scriptsize\code{lambda/\ldots}};
+\node[svc=fargatec,minimum width=29mm] (qf) at (6.7,1.7) {SQS queue\\\code{fargate-jobs}};
+\node[svc=lambdac,minimum width=29mm] (ql) at (6.7,-1.7) {SQS queue\\\code{lambda-jobs}};
+\node[svc=fargatec,minimum width=29mm] (wf) at (10.5,1.7) {\textbf{ECS Fargate task}\\\scriptsize long-polling loop};
+\node[svc=lambdac,minimum width=29mm] (wl) at (10.5,-1.7) {\textbf{Lambda function}\\\scriptsize SQS-triggered};
+\node[svc=midgray,minimum width=25mm,minimum height=8mm] (dqf) at (6.7,3.55) {\scriptsize DLQ \code{fargate-dlq}};
+\node[svc=midgray,minimum width=25mm,minimum height=8mm] (dql) at (6.7,-3.55) {\scriptsize DLQ \code{lambda-dlq}};
+\node[svc=cloudnavy,minimum width=29mm,minimum height=8mm] (ecr) at (10.5,3.55) {\scriptsize Amazon ECR (worker images)};
+\node[svc=okgreen,minimum width=29mm,minimum height=8mm] (cw) at (10.5,0) {\scriptsize CloudWatch Logs};
+\node[svc=awsorange,minimum height=46mm,minimum width=23mm] (out) at (14.2,0) {\textbf{S3 output}\\\textbf{bucket}\\[3pt]\scriptsize private\\[3pt]\scriptsize\code{<b>/attempts/}\\\scriptsize\code{<b>/results/}};
+\draw[flow] (user) -- node[lbl,above]{PUT} (in);
+\draw[flow] (in.east|-qf) -- node[lbl,above]{event} (qf);
+\draw[flow] (in.east|-ql) -- node[lbl,below]{event} (ql);
+\draw[flow] (qf) -- (wf);
+\draw[flow] (ql) -- (wl);
+\draw[dflow] (qf) -- node[lbl,right]{5th failure} (dqf);
+\draw[dflow] (ql) -- node[lbl,right]{5th failure} (dql);
+\draw[flow] (wf) -- (out.west|-wf);
+\draw[flow] (wl) -- (out.west|-wl);
+\draw[dflow] (wf) -- (cw);
+\draw[dflow] (wl) -- (cw);
+\draw[dflow] (ecr) -- node[lbl,right]{pull} (wf);
+\end{tikzpicture}
+\caption{Two isolated processing paths share one input and one output bucket but nothing else. Solid arrows: data and job flow. Dashed arrows: dead-letter moves, logs, and image pulls (ECR holds the images for both paths; the Lambda pull is not drawn). \code{<b>} is the backend name.}
+\label{fig:arch}
+\end{figure}
+
+The two paths are deliberately \emph{isolated}: each key prefix has its own S3 notification rule, its own queue, its own dead-letter queue (DLQ), its own IAM role and its own output prefix. They never compete for a message, and a bug in one path cannot overwrite the results of the other. Everything that differs between them is the compute model; everything that matters for fairness (the processing code, library versions, image settings, Region and buckets) is identical.
+
+\section{Life of one job, step by step}
+The steps below follow a single file, \code{fargate/pilot-01/img-0001.jpg}. The numbers match Figure~\ref{fig:seq}.
+
+\begin{enumerate}[label=\protect\stepn{\arabic*}]
+\item \textbf{Upload.} The client writes the object into the input bucket. The \emph{key prefix} chooses the backend (\code{fargate/} or \code{lambda/}); the second path segment is the \emph{experiment ID} (\code{pilot-01}); the rest is the file name. Keys are never overwritten: the key \emph{is} the identity of the job.
+\item \textbf{S3 event.} The bucket has a notification rule per prefix. For an \emph{ObjectCreated} event under \code{fargate/}, S3 sends a JSON event document into the \code{fargate-jobs} queue. The event contains the bucket name, the (URL-encoded) key and \code{eventTime}, which we later use as the upload time $t_u$.
+\item \textbf{Queueing.} SQS stores the message durably until a worker asks for it. Bursts of uploads simply grow the queue; workers drain it at their own pace.
+\item \textbf{Receive.} The worker obtains the message:
+  \begin{itemize}
+  \item \emph{Fargate:} the container runs an endless loop that calls \code{ReceiveMessage} with 20-second long polling and \code{MaxNumberOfMessages=1}.
+  \item \emph{Lambda:} an \emph{event source mapping} (managed by the Lambda service) polls the queue and invokes the function with a batch of one message.
+  \end{itemize}
+  While a worker holds a message, SQS hides it from everyone else for the \emph{visibility timeout} (5 min for Fargate, 6 min for Lambda). The time of receipt is stored as \code{received\_at}.
+\item \textbf{Validate.} The shared function \code{process\_record()} decodes the key, checks that the bucket and prefix belong to this backend, derives the job ID and a fresh attempt ID, downloads the object, and rejects anything over 10\,MiB, over 25 megapixels, not decodable, or not JPEG/PNG.
+\item \textbf{Transform.} Using Pillow, the worker applies the EXIF orientation, flattens transparency onto white, and creates two JPEGs (quality 82, metadata stripped): a thumbnail with a 256\,px longest edge and a resized copy with at most 1600\,px.
+\item \textbf{Write attempt outputs.} Both JPEGs go to a \emph{unique} attempt folder:\\ \code{fargate/attempts/<job-id>/<attempt-id>/thumbnail.jpg} and \code{resized.jpg}.
+\item \textbf{Commit the manifest.} The worker writes \code{fargate/results/<job-id>.json} with S3 conditional write \code{If-None-Match: *}. The write succeeds only if no manifest exists yet; this single write is the logical commit of the job.
+\item \textbf{Acknowledge.} Only after the manifest is committed (or a rejection is recorded) does the worker delete the message (Fargate), or return success for it (Lambda). A structured JSON log line goes to CloudWatch Logs.
+\end{enumerate}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[
+  actor/.style={draw=cloudnavy,fill=softgray,rounded corners=2pt,font=\small\bfseries,minimum width=21mm,minimum height=7mm,text=cloudnavy},
+  msg/.style={-{Latex[length=2mm]},line width=0.7pt,draw=cloudnavy},
+  ret/.style={-{Latex[length=2mm]},dashed,line width=0.6pt,draw=midgray},
+  t/.style={font=\scriptsize,inner sep=1.5pt,text=cloudnavy}]
+\foreach \x/\n/\l in {0/c/Client,3.6/s3/S3 input,7.2/q/SQS queue,10.8/w/Worker,14.4/o/S3 output}{
+  \node[actor] (\n) at (\x,0) {\l};
+  \draw[midgray!60,line width=0.5pt] (\x,-0.4) -- (\x,-11.2);
+}
+\newcommand{\badge}[3]{\node[stepc] at (#1,#2) {#3};}
+% 1
+\draw[msg] (0,-1.0) -- node[t,above]{PutObject} (3.6,-1.0); \badge{-0.35}{-1.0}{1}
+% 2
+\draw[msg] (3.6,-1.8) -- node[t,above]{ObjectCreated event} (7.2,-1.8); \badge{3.25}{-1.8}{2}
+% 3
+\fill[cloudblue!15] (7.05,-2.2) rectangle (7.35,-2.9); \node[t,right] at (7.4,-2.55) {message stored durably}; \badge{6.85}{-2.55}{3}
+% 4
+\draw[msg] (10.8,-3.5) -- node[t,above]{ReceiveMessage} (7.2,-3.5); \badge{11.15}{-3.5}{4}
+\draw[ret] (7.2,-4.1) -- node[t,below]{message (now hidden)} (10.8,-4.1);
+% 5
+\draw[msg] (10.8,-5.1) -- node[t,above]{GetObject} (3.6,-5.1); \badge{11.15}{-5.1}{5}
+\draw[ret] (3.6,-5.6) -- node[t,below]{image bytes} (10.8,-5.6);
+% 6
+\fill[awsorange!20] (10.65,-6.3) rectangle (10.95,-7.1); \node[t,left,align=right] at (10.6,-6.7) {validate,\\make thumbnail + resized}; \badge{11.15}{-6.7}{6}
+% 7
+\draw[msg] (10.8,-7.7) -- node[t,above]{Put 2 JPEGs} (14.4,-7.7); \badge{10.45}{-7.7}{7}
+% 8
+\draw[msg] (10.8,-8.6) -- node[t,above]{Put manifest (if absent)} (14.4,-8.6); \badge{10.45}{-8.6}{8}
+\draw[ret] (14.4,-9.1) -- node[t,below]{200 OK / 412 dup.} (10.8,-9.1);
+% 9
+\draw[msg] (10.8,-10.3) -- node[t,above]{DeleteMessage} (7.2,-10.3); \badge{11.15}{-10.3}{9}
+\node[t,right,text=okgreen] at (10.9,-10.85) {+ JSON log line to CloudWatch};
+\end{tikzpicture}
+\caption{Message sequence for one successful job on the Fargate path. On the Lambda path, step 4 and step 9 are performed by the Lambda service's event source mapping instead of the worker code.}
+\label{fig:seq}
+\end{figure}
+
+\section{Same core, two entry points}
+Both backends run exactly the same \code{common/processor.py}. Only the thin entry point differs (Table~\ref{tab:entry}).
+
+\begin{table}[!htbp]
+\centering
+\small
+\begin{tabularx}{\linewidth}{lYY}
+\toprule
+ & \textbf{\color{fargatec}Fargate path} (\code{fargate/worker.py}) & \textbf{\color{lambdac}Lambda path} (\code{lambda/handler.py})\\
+\midrule
+Who polls SQS & Our code: a \code{while} loop with 20\,s long polling & The Lambda service (event source mapping)\\
+Unit of work & 1 message per loop iteration & Batch size 1 per invocation\\
+Lifetime & Container runs continuously, billed per second while running & Function exists only during an invocation, billed per request and per GB-second\\
+Success & Code calls \code{DeleteMessage} & Handler returns an empty \code{batchItemFailures} list; the service deletes the message\\
+Failure & Code leaves the message; it reappears after the visibility timeout & Handler lists the message ID in \code{batchItemFailures}; only that message returns to the queue\\
+Shutdown & Catches \code{SIGTERM}, finishes the current job, exits cleanly & Not applicable\\
+Capacity & ECS service \emph{desired tasks} (1 in the baseline) & Event source mapping \emph{maximum concurrency} (2, the minimum allowed)\\
+CPU / memory & 0.5 vCPU, 1\,GB per task & 1024\,MB; CPU scales with memory\\
+\bottomrule
+\end{tabularx}
+\caption{The two entry points around the shared processor.}\label{tab:entry}
+\end{table}
+
+\clearpage
+\section{Where the data lives}
+\subsection{Key layout}
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lY}
+\toprule
+\textbf{Object} & \textbf{Key pattern (example)}\\
+\midrule
+Input image & \code{<backend>/<experiment-id>/<file>} \hfill \code{lambda/pilot-01/img-0001.jpg}\\
+Thumbnail & \code{<backend>/attempts/<job-id>/<attempt-id>/thumbnail.jpg}\\
+Resized copy & \code{<backend>/attempts/<job-id>/<attempt-id>/resized.jpg}\\
+Manifest (commit) & \code{<backend>/results/<job-id>.json}\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The \textbf{job ID} is deterministic: the first 24 hex characters of a SHA-256 hash of the bucket and key,
+\[
+\mathit{job\_id} = \operatorname{SHA256}\big(\texttt{bucket} \,\|\, \texttt{"/"} \,\|\, \texttt{key}\big)_{[0:24]} .
+\]
+Any redelivery of the same S3 event therefore maps to the same manifest key. The \textbf{attempt ID} is a random UUID, so two concurrent attempts never overwrite each other's images.
+
+\subsection{The manifest}
+A successful manifest looks like this (values shortened):
+\begin{lstlisting}[language=json]
+{
+  "schema_version": 1,
+  "backend": "fargate",
+  "experiment_id": "pilot-01",
+  "job_id": "3f9c1a...e21",
+  "attempt_id": "b7d0...",
+  "input_key": "fargate/pilot-01/img-0001.jpg",
+  "status": "succeeded",
+  "uploaded_at":  "2026-10-28T09:14:02.511Z",   <- t_u (S3 eventTime)
+  "received_at":  "2026-10-28T09:14:03.020Z",   <- message reached the worker
+  "started_at":   "2026-10-28T09:14:03.021Z",   <- t_s
+  "committed_at": "2026-10-28T09:14:03.402Z",   <- t_c
+  "processing_ms": 380.6,
+  "settings":  { "thumbnail_edge": 256, "resized_edge": 1600, "jpeg_quality": 82 },
+  "source":    { "dimensions": [4032, 3024], "bytes": 2817734 },
+  "thumbnail": { "key": "fargate/attempts/.../thumbnail.jpg", "dimensions": [256, 192] },
+  "resized":   { "key": "fargate/attempts/.../resized.jpg",   "dimensions": [1600, 1200] }
+}
+\end{lstlisting}
+A rejected job gets a manifest too, with \code{"status": "rejected"} and a \code{reason}, so the client can always tell ``finished'' from ``still pending''.
+
+\section{What happens when things go wrong}
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[
+  st/.style={draw=#1,fill=#1!8,rounded corners=8pt,font=\small,align=center,minimum width=25mm,minimum height=9mm,line width=0.8pt,text=cloudnavy},
+  tr/.style={-{Latex[length=2mm]},line width=0.7pt,draw=cloudnavy},
+  tl/.style={font=\scriptsize,align=center,text=midgray}]
+\node[st=cloudnavy] (q) {In queue\\\scriptsize(visible)};
+\node[st=awsorange,right=22mm of q] (p) {In flight\\\scriptsize(hidden)};
+\node[st=okgreen,right=22mm of p,yshift=13mm] (s) {\textbf{succeeded}\\\scriptsize manifest + delete};
+\node[st=okgreen,right=22mm of p] (r) {\textbf{rejected}\\\scriptsize manifest + delete};
+\node[st=okgreen,right=22mm of p,yshift=-13mm] (d) {\textbf{duplicate}\\\scriptsize no new manifest};
+\node[st=warnred,below=16mm of p] (dlq) {Dead-letter queue\\\scriptsize kept 14 days};
+\draw[tr] (q) -- node[tl,above]{received} (p);
+\draw[tr] (p.east) -- ++(4mm,0) |- node[tl,pos=0.75,above]{valid image} (s.west);
+\draw[tr] (p) -- node[tl,above]{bad input} (r);
+\draw[tr] (p.east) -- ++(4mm,0) |- node[tl,pos=0.75,below]{412 on commit} (d.west);
+\draw[tr] (p.north) to[bend right=40] node[tl,above]{transient error /\\crash / timeout} (q.north);
+\draw[tr,draw=warnred] (p) -- node[tl,right]{5th failed receive} (dlq);
+\end{tikzpicture}
+\caption{Message outcomes. Green states are terminal and remove the message; a transient failure returns it to the queue until the redrive limit moves it to the DLQ.}
+\label{fig:states}
+\end{figure}
+
+\begin{description}[style=nextline,leftmargin=0pt]
+\item[Bad input $\rightarrow$ rejected (terminal).] A corrupt file, an unsupported format, or an oversized image is a \emph{permanent} problem; retrying cannot help. The worker writes a rejection manifest and deletes the message.
+\item[Temporary failure $\rightarrow$ retry.] A network error, a throttled S3 call, or a crashed container raises an exception. The message is \emph{not} deleted, so when its visibility timeout expires SQS makes it visible again and another attempt starts.
+\item[Repeated failure $\rightarrow$ DLQ.] Every receive increments the message's receive count. On the fifth unsuccessful receive the redrive policy moves it to the backend's DLQ, where it waits up to 14 days for inspection. One poisonous message can therefore never loop forever.
+\item[Duplicate delivery $\rightarrow$ one result.] S3 and standard SQS both deliver \emph{at least once}, so the same job can occasionally arrive twice, even concurrently. Because the job ID is deterministic and the manifest write is conditional, the first attempt to commit wins; any later attempt gets HTTP 412 \emph{Precondition Failed}, logs \code{duplicate}, and leaves the committed manifest untouched. Its own attempt images are simply orphaned.
+\item[Partial work is never visible.] Images go to a private attempt folder first; the manifest is written last. If a worker dies between the two, there is no manifest, the job is retried, and the client never sees a half-finished result.
+\item[Test events are ignored.] When the notification rule is saved, S3 sends one \code{s3:TestEvent}; the processor recognises and discards it.
+\end{description}
+
+\begin{why}[Idempotency, not exactly-once.]
+The system does not pretend the queue delivers exactly once. Instead the \emph{application} makes repeated processing harmless: the same input always produces the same manifest key, and only one manifest can be created. This is the standard way to build reliable pipelines on at-least-once messaging.
+\end{why}
+
+\section{What we measure}
+The timestamps in each manifest let us compute, per job,
+\begin{align}
+L &= t_c - t_u && \text{end-to-end latency (upload to commit)}\\
+W &= t_s - t_u && \text{waiting time before processing starts}\\
+P &= t_c - t_s \approx \texttt{processing\_ms} && \text{time inside the worker}
+\end{align}
+so that $L = W + P$. $W$ includes S3 event delivery, time in the queue, and (on Lambda) any cold start. For a trial with $N$ successful jobs, throughput and normalised cost are
+\begin{equation}
+R = \frac{N_{\text{successful}}}{t_{\text{last commit}} - t_{\text{first upload}}},
+\qquad
+C_{\text{per }1000} = 1000 \cdot \frac{C_{\text{compute}} + C_{\text{support}}}{N_{\text{successful}}}.
+\end{equation}
+We report the median and the 95th percentile of $L$ per trial, count rejected and failed jobs separately, and deduplicate by job ID.
+
+\section{Summary}
+\begin{center}
+\begin{tikzpicture}[node distance=3mm,
+  b/.style={draw=cloudblue,fill=cloudblue!6,rounded corners=2pt,font=\small,minimum height=8mm,align=center,text width=22mm}]
+\node[b] (a) {Upload};
+\node[b,right=of a] (b) {S3 event};
+\node[b,right=of b] (c) {SQS buffer};
+\node[b,right=of c] (d) {Worker\\\scriptsize Fargate | Lambda};
+\node[b,right=of d] (e) {Attempt outputs};
+\node[b,right=of e] (f) {Manifest commit\\\scriptsize then ack};
+\foreach \u/\v in {a/b,b/c,c/d,d/e,e/f} \draw[flow] (\u) -- (\v);
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+\item \textbf{Decoupled:} S3 never calls a worker directly; the queue absorbs bursts and survives worker crashes.
+\item \textbf{Reliable:} retries for temporary errors, DLQ for persistent ones, terminal manifests for bad input.
+\item \textbf{Idempotent:} deterministic job ID + conditional manifest write = one logical result per upload.
+\item \textbf{Fair comparison:} same code, same image, same settings; only the compute model differs.
+\end{itemize}
+
+\end{document}

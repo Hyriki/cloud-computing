@@ -1,0 +1,240 @@
+\ProvidesPackage{codespace}
+
+% Options can be used to add more predefined colors (see Section 4)
+% e.g.: dvipsnames, svgnames, x11names
+\RequirePackage{xcolor}
+\usepackage[breakable]{tcolorbox}
+
+\RequirePackage{tikz}
+\RequirePackage[framemethod=tikz]{mdframed}
+\RequirePackage{listings,lstautogobble}
+\RequirePackage{minted,verbatim}
+\usepackage{parskip} %Add newline each paragraph
+\usepackage{url}
+
+% Configurations
+\colorlet{codebackground}{blue!12}
+\definecolor{codebasic}{RGB}{106,106,106}
+\definecolor{codeidentifier}{RGB}{0,0,0}
+\definecolor{codecomment}{RGB}{0,136,0}
+\definecolor{codestring}{RGB}{187,68,68}
+\definecolor{codekeyword}{RGB}{170,34,255}
+
+
+\newtcolorbox{codebox}[1][]{
+  colframe=teal!70,
+  colback=teal!10,
+  coltitle=white,
+  fonttitle=\bfseries,
+  arc=5mm, % Rounded corners
+  left=10mm,
+  title=#1
+}
+
+\newtcolorbox{terminalbox}[1][]{
+  colframe=teal!70,
+  colback=teal!10,
+  coltitle=white,
+  fonttitle=\bfseries,
+  arc=0mm, % Rounded corners
+  left=5mm,
+  title=#1
+}
+
+\newtcolorbox{sourcebox}[1][]{
+  colframe=teal!70,
+  colback=teal!10,
+  coltitle=white,
+  fonttitle=\bfseries,
+  arc=5mm, % Rounded corners
+  left=10mm,
+  breakable,
+  title=#1
+}
+
+% \lstdefinestyle{codeframe}{
+%   float=H,
+%   frame=lines,
+%   backgroundcolor=\color{codebackground},
+% }
+\lstdefinestyle{codestyle}{
+  basicstyle=\color{codebasic}\ttfamily,
+  identifierstyle=\color{codeidentifier},
+  commentstyle=\color{codecomment}\itshape,
+  stringstyle=\color{codestring},
+  keywordstyle=\color{codekeyword},
+  numbers=left,
+  %firstnumber=1,
+  numbersep=2pt,
+  numberstyle=\tiny,
+  autogobble=true,
+  breaklines=true,
+  showstringspaces=false,
+  tabsize=2
+}
+
+\lstdefinestyle{terminal}{
+  language=R,
+  frame=none,
+  backgroundcolor=\color{teal!10},
+  % title=none,
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  keywordstyle=\color{teal!70!black}\bfseries,
+  identifierstyle=\color{teal!70!black},
+  commentstyle=\color{gray}\itshape,
+  stringstyle=\color{red!70!black},
+  numbers=none,
+  numberstyle=\tiny\color{teal!70!black},
+  numbersep=10pt,
+  keepspaces=true,      
+  tabsize=4,
+  showstringspaces=false,
+  captionpos=b             
+}
+
+
+
+
+\lstnewenvironment{terminalblock}[1][]{%
+  \lstset{style={}}
+  \lstset{style=terminal}%
+}{%
+  % Reset happens automatically at end of environment
+}
+
+\lstdefinestyle{rstyle}{
+    language=R,
+    frame=none,
+    backgroundcolor=\color{teal!10},
+    % title=none,
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    keywordstyle=\color{teal!70!black}\bfseries,
+    identifierstyle=\color{teal!70!black},
+    commentstyle=\color{gray}\itshape,
+    stringstyle=\color{red!70!black},
+    % numbers=left,
+    numberstyle=\tiny\color{teal!70!black},
+    numbersep=10pt,
+    numbers=none,
+    % keepspaces=true,      
+    tabsize=4,
+    showstringspaces=false,
+    captionpos=b,
+    numberblanklines=false
+}
+
+\lstdefinestyle{sstyle}{
+    language=R,
+    frame=none,
+    backgroundcolor=\color{teal!10},
+    % title=none,
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    keywordstyle=\color{teal!70!black}\bfseries,
+    identifierstyle=\color{teal!70!black},
+    commentstyle=\color{gray}\itshape,
+    stringstyle=\color{red!70!black},
+    numbers=left,
+    numberstyle=\tiny\color{teal!70!black},
+    numbersep=10pt,
+    keepspaces=true,      
+    tabsize=4,
+    showstringspaces=false,
+    captionpos=b,
+    numberblanklines=true
+}
+
+% \lstdefinestyle{rstyle}{
+%     language=R,
+%     frame=none,
+%     backgroundcolor=\color{teal!10},
+%     % title=none,
+%     basicstyle=\ttfamily\footnotesize,
+%     breaklines=true,
+%     keywordstyle=\color{teal!70!black}\bfseries,
+%     identifierstyle=\color{teal!70!black},
+%     commentstyle=\color{gray}\itshape,
+%     stringstyle=\color{red!70!black},
+%     numbers=left,
+%     numberstyle=\tiny\color{teal!70!black},
+%     numbersep=10pt,
+%     keepspaces=true,      
+%     tabsize=4,
+%     showstringspaces=false,
+%     captionpos=b,
+%     numberblanklines=false  % Suppress line numbers on blank lines
+% }
+
+
+\lstdefinestyle{R}{
+  backgroundcolor=\color{gray!10},  
+  basicstyle=\ttfamily,
+  columns=fullflexible,
+  breakatwhitespace=false,      
+  breaklines=true,                
+  captionpos=b,                    
+  commentstyle=\color{green}, 
+  extendedchars=true,              
+  % frame=single,                   
+  keepspaces=true,             
+  keywordstyle=\color{blue},      
+  language=c++,                 
+  numbers=none,                
+  numbersep=5pt,                   
+  numberstyle=\tiny\color{blue}, 
+  rulecolor=\color{gray},        
+  showspaces=false,               
+  showtabs=false,                 
+  stepnumber=5,                  
+  stringstyle=\color{orange},    
+  tabsize=3,                      
+  title=\lstname   
+}
+
+\lstset{
+  % style=codeframe,
+  style=rstyle
+}
+
+% \mdfsetup{
+%   leftline=false,
+%   rightline=false,
+%   backgroundcolor=codebackground,
+%   nobreak=false
+% }
+% \usemintedstyle{emacs}
+% \setminted{
+%   linenos=true,
+%   numbers=left,
+%   %firstnumber=1,
+%   autogobble=true,
+%   breaklines=true,
+%   breaksymbolleft={},
+%   tabsize=2
+% }
+
+% \newenvironment{code}[1]{
+%   \VerbatimEnvironment%
+%   \begin{mdframed}%
+%     \begin{minted}{#1}%
+% }{
+%     \end{minted}%
+%   \end{mdframed}%
+% }
+
+% \newenvironment{altcode}[1]{
+%   \VerbatimEnvironment%
+%   \begin{mdframed}[backgroundcolor=gray!10]%
+%     \begin{minted}{#1}%
+% }{
+%     \end{minted}%
+%   \end{mdframed}%
+% }
+
+% \newcommand{\inputcode}[3][]{
+%   \begin{mdframed}%
+%     \inputminted[#1]{#2}{#3}%
+%   \end{mdframed}%
+% }

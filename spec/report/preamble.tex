@@ -1,0 +1,25 @@
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype}
+\usepackage{array,tabularx,longtable,enumitem}
+\usepackage{xcolor,tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage{listings,xurl}
+\providecommand{\bibname}{References}
+\geometry{left=27mm,right=24mm,top=22mm,bottom=22mm,headheight=47pt}
+\setstretch{1.05}
+\AtBeginDocument{\fontsize{11}{13.5}\selectfont}
+\setlength{\parskip}{5pt}
+\setlength{\parindent}{0pt}
+\setcounter{tocdepth}{2}
+\setlist[itemize]{nosep,leftmargin=*}
+\setlist[enumerate]{itemsep=3pt,leftmargin=*}
+\definecolor{cloudblue}{HTML}{146EB4}
+\definecolor{cloudnavy}{HTML}{172B4D}
+\hypersetup{pdftitle={AWS Fargate Seminar and Elastic Cloud Image Processing Proposal},colorlinks=true,linkcolor=cloudnavy,citecolor=cloudblue,urlcolor=cloudblue}
+\fancyhead[L]{\small\begin{tabular}{@{}cl@{}}\includegraphics[height=11mm]{graphics/hcmut.png}&\begin{tabular}{@{}l@{}}Ho Chi Minh City University of Technology\\Cloud Computing -- Semester 1, 2026--2027\end{tabular}\end{tabular}}
+\fancyfoot[L]{\small Seminar and mini-project proposal}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,frame=single,columns=fullflexible,showstringspaces=false}
+\newcommand{\planned}{\textbf{Status: proposed work; no experimental results collected.}}
+\renewcommand{\bibfont}{\small}
+

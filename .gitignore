@@ -1,0 +1,41 @@
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# Secrets and local config (never commit)
+.env
+.env.*
+*.pem
+*.key
+.aws/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Local scratch and old zip snapshots (kept on disk, not in git)
+tmp/
+archive/
+*.zip
+
+# LaTeX build files
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.xdv
+_minted*/
+# PDFs built from LaTeX sources (the final copies live in spec/deliverables/)
+spec/report/report.pdf
+seminar/latex/*.pdf
+app/docs/workflow/*.pdf
+seminar/workflow/*.pdf

@@ -1,0 +1,32 @@
+# AWS CodeBuild: builds and pushes both worker images to ECR.
+# Change IMAGE_TAG (v1, v2, ...) for every rebuild: the ECR repositories use immutable tags.
+version: 0.2
+
+env:
+  variables:
+    IMAGE_TAG: "v1"
+
+phases:
+  pre_build:
+    commands:
+      - ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+      - REGISTRY=${ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com
+      - echo "Building tag ${IMAGE_TAG} for ${REGISTRY}"
+      - aws ecr get-login-password | docker login --username AWS --password-stdin "${REGISTRY}"
+      - docker version
+  build:
+    commands:
+      # --provenance=false keeps a plain image manifest, which Lambda requires.
+      # Older Docker versions don't know the flag; they already produce plain manifests.
+      - |
+        for b in fargate lambda; do
+          docker build --provenance=false --platform linux/amd64 -f ${b}/Dockerfile -t "${REGISTRY}/image-worker-${b}:${IMAGE_TAG}" . \
+            || docker build --platform linux/amd64 -f ${b}/Dockerfile -t "${REGISTRY}/image-worker-${b}:${IMAGE_TAG}" .
+        done
+  post_build:
+    commands:
+      - docker push "${REGISTRY}/image-worker-fargate:${IMAGE_TAG}"
+      - docker push "${REGISTRY}/image-worker-lambda:${IMAGE_TAG}"
+      - echo "Digests (copy into your experiment notes):"
+      - aws ecr describe-images --repository-name image-worker-fargate --image-ids imageTag=${IMAGE_TAG} --query 'imageDetails[0].imageDigest' --output text
+      - aws ecr describe-images --repository-name image-worker-lambda --image-ids imageTag=${IMAGE_TAG} --query 'imageDetails[0].imageDigest' --output text
