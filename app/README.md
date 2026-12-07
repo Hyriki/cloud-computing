@@ -1,4 +1,7 @@
-# app – elastic image-processing mini-project
+# app – stage-one prototype (image pipeline)
+
+> The graded mini-project is now **CourseVault** ([Hyriki/course-vault](https://github.com/Hyriki/course-vault)).
+> This pipeline is the prototype it grew from and is still used for the seminar demo.
 
 An image uploaded to S3 is processed by **two interchangeable backends**, ECS Fargate and AWS Lambda,
 that share the same Python core. This lets the team compare the two compute models on identical work

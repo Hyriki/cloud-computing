@@ -1,28 +1,42 @@
 \section{Introduction and course alignment}
 \subsection{Motivation}
-A photo-sharing application, online catalogue, or document portal may need to resize images immediately after upload. Demand can vary from a handful of files to hundreds arriving together. Running enough virtual machines for the largest possible batch leaves unused capacity during quiet periods. Running too few delays the output that users need.
+The faculty's learning management system, BK-LMS, is a Moodle 4.4 site. Each course page holds lecture slides, lab materials, assignment attachments and, for many subjects, recorded lecture videos. Materials change throughout the semester: a lecturer corrects a slide deck and uploads it under the same name, reorganizes a folder, or hides last year's files. Moodle shows only the current state. A student who wants the version discussed in week three, or who wants to know what was added since the last visit, must download everything by hand and compare.
 
-This workload provides a compact way to study cloud computing. It separates durable storage from compute, buffers demand in a managed queue, delegates infrastructure operations to a cloud provider, and allows capacity to change with demand. The image transformation is intentionally simple so that infrastructure behavior remains the main subject of the project.
+CourseVault turns this into a cloud service. It is a realistic workload for a cloud computing course: periodic work triggered by a schedule, bursty downloads (hundreds of files on the first run, a handful afterwards), occasional heavy processing (multi-gigabyte videos), durable versioned storage, and a small always-available web interface. Each of these maps to a different way of running containers on AWS Fargate, which makes the application itself a demonstration of the seminar topic.
 
 \subsection{Seminar and mini-project relationship}
-The seminar topic is \textbf{AWS Fargate: Running Containers Without Managing Servers}. Its goal is to explain the service, its operational model, and its suitability for different applications. The mini-project is \textbf{Elastic Cloud Image Processing: A Performance and Cost Comparison of AWS Fargate and AWS Lambda}. It turns the concepts into a testable system.
+The seminar topic is \textbf{AWS Fargate: Running Containers Without Managing Servers}. The mini-project is \textbf{CourseVault: a Moodle Course Archiver on ECS Fargate}. The seminar explains the service model; the project applies each part of it to a working system and measures the result.
 
-Both activities can reuse a small image-processing demonstration. The seminar emphasizes explanation and service selection. The project emphasizes implementation, reproducible experiments, and interpretation of evidence.
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\linewidth}{p{42mm}Y}
+\toprule
+Fargate concept (seminar) & Where CourseVault uses it\\
+\midrule
+ECS service behind a load balancer & Web application, 1--2 tasks, rolling deployment with circuit breaker\\
+One-off and scheduled tasks & Crawler, started by EventBridge Scheduler and by a ``Scan now'' button\\
+Service autoscaling on a custom metric & Downloader and media processor, 0 to $N$ tasks on SQS queue depth\\
+Fargate Spot & Downloader and media processor; interruptions are absorbed by SQS redelivery\\
+Ephemeral storage up to 200~GiB & Media processor transcoding lecture videos\\
+Task IAM roles, secrets injection & One role per component; Moodle token injected from Secrets Manager\\
+Graviton (ARM64) & All task definitions\\
+Observability & JSON logs, Container Insights, dashboard, alarms\\
+\bottomrule
+\end{tabularx}
+\caption{Seminar concepts and their use in the project.}
+\end{table}
 
-\subsection{Research questions}
-The main question is: \emph{How do Fargate and Lambda differ when processing the same bursty image workload?} Four narrower questions guide the evaluation:
+\subsection{Questions the project answers}
 \begin{enumerate}
-\item How do median and tail completion latency change with batch size and image resolution?
-\item How does available worker capacity affect throughput and queue waiting time?
-\item How reliably does each path recover from transient failure and duplicate delivery?
-\item What is the estimated cost per successful job under the stated configuration, including idle time and supporting services?
+\item Can a small team build and operate a multi-component application on Fargate without managing any server?
+\item How quickly does the queue-driven downloader scale from zero during a full archive, and how much does the maximum task count change total completion time?
+\item Does the design recover correctly from failed downloads, duplicate queue deliveries and Spot interruptions without losing or duplicating versions?
+\item What does the system cost per day, and how much do Fargate Spot and Graviton reduce it?
+\item For which component is Fargate necessary rather than merely convenient, compared with AWS Lambda?
 \end{enumerate}
 
 \subsection{Course requirements}
-The course brief assigns 30\% to the seminar, 40\% to the mini-project, and 30\% to the final exam. It lists project introduction and seminar topic submission on 9 October 2026, seminar presentations during weeks 12--14, and the final project package on 12 December 2026.\cite{coursebrief} The final project package includes slides, a report, source code, and a presentation video link.
+The course brief assigns 30\% to the seminar, 40\% to the mini-project, and 30\% to the final exam. The final project package (slides, report, source code, and a presentation video link) is due on 12 December 2026.\cite{coursebrief}
 
-The group registration date in the brief is 11 September 2026. Registration status must be confirmed with the lecturer if incomplete. This combined introductory deck contains ten slides, while the brief separately asks for a three-slide project introduction. Slides 5--7 of the deck form a self-contained topic/problem/approach subset for that requirement.
-
-\subsection{Assumptions}
-The initial plan assumes one student and a small educational AWS budget. Team size, account permissions, available credits, and final presentation duration remain unconfirmed. The design uses one AWS region and synthetic or openly licensed images without personal information. Names and measured results will not be invented to fill these gaps.
-
+\subsection{Assumptions and constraints}
+All resources run in one AWS Region, Asia Pacific (Sydney) \texttt{ap-southeast-2}, the selected Region of the team's AWS project. The system archives only the courses of the account that signs in, for personal study. The budget is a student budget, so the design avoids always-on costs that do not serve the demonstration (no NAT gateway, no relational database).

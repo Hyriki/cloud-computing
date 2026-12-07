@@ -1,14 +1,14 @@
 # Cloud report
 
-This is a proposal, not a report of completed experiments.
+Final report: AWS Fargate seminar + CourseVault mini-project. (The October proposal is kept as
+`../deliverables/Cloud-Report-Proposal.pdf`; its source is in git history.)
 
-Main file: report.tex. Student and class details: metadata.tex. Content lives in nine files in chapters/, each loaded with \\input from report.tex. Bibliography: refs/refs.bib. The supplied class, logo, and codespace package are retained. The report does not load codespace because its minted dependency is unnecessary.
+Main file: report.tex. Student and class details: metadata.tex. Chapters in chapters/, bibliography in refs/refs.bib.
 
-Compile: `latexmk -pdf -interaction=nonstopmode -halt-on-error report.tex`
+Compile: `latexmk -pdf -interaction=nonstopmode -halt-on-error report.tex`, then
+`cp report.pdf ../deliverables/Cloud-Report-Final.pdf`. Needs the `vntex` package (MacTeX has it; on Overleaf choose pdfLaTeX).
 
-Alternatively upload this complete folder to Overleaf, select report.tex and pdfLaTeX. The custom class requires vntex. Replace bracketed identity fields before submission.
-
-The accompanying deck has ten slides total. Slides 5-7 form the course's three-slide project introduction. It is an introduction, not the full final seminar.
-
-To complete the final report, update the design to match implementation, add measured results, and record actual team contributions. Do not treat hypotheses as measured conclusions.
-
+Before submission:
+- Fill the result tables in `chapters/06-evaluation.tex` from the exported measurements only (cells marked ---).
+- Replace bracketed names, IDs and class code in `metadata.tex` and the contribution table in `chapters/00-frontmatter.tex`.
+- Update `chapters/07-schedule.tex` with what actually happened.

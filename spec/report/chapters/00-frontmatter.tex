@@ -1,22 +1,21 @@
 \section*{Document status and authorship}
 \addcontentsline{toc}{section}{Document status and authorship}
-This report develops the planning direction into a technical proposal. The seminar investigates AWS Fargate. The mini-project proposes an image-processing pipeline and compares Fargate with AWS Lambda. It describes intended behavior, implementation choices, experiments, and acceptance criteria. It does not claim that the system has been implemented or that either service has achieved measured performance.
-\planned
+This is the final report for the seminar and mini-project. The seminar investigates AWS Fargate. The mini-project, \emph{CourseVault}, is a personal archiver for the university's Moodle learning management system whose every compute component runs on Amazon ECS with the Fargate launch type. An earlier proposal (October 2026) described an image-processing pipeline that compared Fargate with AWS Lambda; that pipeline was built and is kept in the course repository as the stage-one prototype that CourseVault grew from (Section~\ref{sec:prototype}).
 
-The course brief permits groups of up to three students. Names, student IDs, and class information remain editable in \texttt{metadata.tex}. Actual contribution percentages should be recorded after the work is complete.
+\textbf{Status:} design and implementation are complete in the \texttt{course-vault} repository. Chapters marked \emph{to be measured} hold the experiment method; their result tables must be filled from the exported measurement files before submission. No numbers in this report are estimates presented as measurements.
+
 \begin{center}
 \begin{tabularx}{\linewidth}{lYY}
 \toprule
-Member & Student ID & Planned responsibility\\
+Member & Student ID & Responsibility\\
 \midrule
-{[Student name]} & {[Student ID]} & Initial owner of the proposal; allocation to be confirmed\\
+{[Student name]} & {[Student ID]} & {[Fill in actual contribution]}\\
 \bottomrule
 \end{tabularx}
 \end{center}
 \section*{Abstract}
 \addcontentsline{toc}{section}{Abstract}
-Cloud applications often receive uneven workloads. A fixed pool of servers can waste capacity when demand is low and accumulate a queue when demand rises. Managed container and function services offer different ways to address this problem. This proposal links a seminar on AWS Fargate with a mini-project that processes images through Amazon S3 and Amazon SQS using either a Fargate container worker or an AWS Lambda function.
+Lecturers publish slides, lab files and recorded lectures on the university's Moodle site, then replace or remove them during the semester. Students lose earlier versions and have no record of what changed. CourseVault scans every course a student is enrolled in, downloads every file, keeps every version with its history, produces small previews of lecture videos, makes PDF text searchable, and notifies the student of new material.
 
-The seminar explains container execution, orchestration, networking, permissions, scaling, and cost. The project uses a shared Python processing library to produce thumbnails and compressed images, then compares two isolated deployment paths under equivalent workloads. The evaluation will measure completion latency, throughput, queue delay, failure recovery, and estimated cost. It will explicitly distinguish warm service behavior from startup behavior and keep deployment settings reproducible. The expected contribution is a working cloud prototype and a qualified recommendation for the tested workloads, rather than a general claim that one compute service is always superior.
+The system is designed around the strengths of AWS Fargate: a long-running web service behind an Application Load Balancer, a crawler started as a scheduled one-off task, a queue-driven downloader that scales from zero on Fargate Spot, and a media processor that needs a large container image, large ephemeral storage and jobs longer than a function timeout. All infrastructure is defined in Terraform and deployed through GitHub Actions with short-lived credentials. The evaluation measures scale-out on the first full archive, incremental scan latency, recovery from failures and interruptions, web autoscaling, and the cost effect of Spot capacity and Graviton processors, with AWS Lambda measured once as a baseline for the long media job.
 \clearpage
-

@@ -1,54 +1,60 @@
-\section{Proposed cloud architecture}
-\subsection{Two isolated processing paths}
-The design uses one private input bucket with non-overlapping \texttt{lambda/} and \texttt{fargate/} prefixes. Each prefix has its own S3 notification rule, standard SQS queue, and DLQ. Both implementations use a private output bucket with separate backend prefixes. The test client uploads identical image bytes to both paths using the same experiment manifest.
-
-S3 can send object-created notifications to SQS and can deliver notifications more than once.\cite{s3events} Prefix isolation prevents overlapping event configurations and keeps the two worker implementations from competing for the same message. Generated output goes to another bucket to avoid triggering input processing again.
+\section{Cloud architecture}
+\sloppy
+\subsection{Overview}
+CourseVault has four containerized components that share one DynamoDB table, one versioned S3 bucket, two SQS queues with dead-letter queues, and one SNS topic (Figure~\ref{fig:architecture}).
 
 \begin{figure}[ht]
 \centering
 \begin{tikzpicture}[
- node distance=7mm and 12mm,
- box/.style={draw=cloudblue,rounded corners=2pt,align=center,font=\small,minimum width=38mm,minimum height=10mm},
+ node distance=6mm and 10mm,
+ box/.style={draw=cloudblue,rounded corners=2pt,align=center,font=\small,minimum width=34mm,minimum height=9mm},
+ store/.style={draw=cloudnavy,fill=cloudblue!8,rounded corners=2pt,align=center,font=\small,minimum width=30mm,minimum height=9mm},
  flow/.style={-{Latex[length=2mm]},thick,draw=cloudnavy}]
-\node[box] (client) {Upload / test client};
-\node[box,below=of client] (input) {Private S3 input\\backend prefixes};
-\node[box,below left=of input] (ql) {Lambda SQS\\and DLQ};
-\node[box,below right=of input] (qf) {Fargate SQS\\and DLQ};
-\node[box,below=of ql] (wl) {Lambda worker};
-\node[box,below=of qf] (wf) {ECS Fargate worker};
-\node[box,below right=of wl] (out) {Private S3 outputs\\and job manifests};
-\node[box,below=of out] (logs) {CloudWatch\\logs and metrics};
-\draw[flow] (client)--(input);
-\draw[flow] (input)-|(ql);
-\draw[flow] (input)-|(qf);
-\draw[flow] (ql)--(wl);
-\draw[flow] (qf)--(wf);
-\draw[flow] (wl)|-(out);
-\draw[flow] (wf)|-(out);
-\draw[flow,dashed] (wl.west)--++(-8mm,0)|-(logs.west);
-\draw[flow,dashed] (wf.east)--++(8mm,0)|-(logs.east);
+\node[box] (sched) {EventBridge\\Scheduler (6 h)};
+\node[box,right=of sched] (crawler) {Crawler task\\(one-off)};
+\node[store,right=of crawler] (moodle) {Moodle\\web-service API};
+\node[store,below=of crawler] (q1) {SQS download\\+ DLQ};
+\node[box,below=of q1] (dl) {Downloader service\\Spot, 0--5};
+\node[store,left=of dl] (s3) {S3 archive\\(versioned)};
+\node[store,right=of dl] (ddb) {DynamoDB\\files, versions};
+\node[store,below=of dl] (q2) {SQS process\\+ DLQ};
+\node[box,below=of q2] (media) {Media service\\Spot, 0--2, 60 GiB};
+\node[box,right=of media] (web) {Web service\\ALB, 1--2 tasks};
+\node[store,right=of q2] (sns) {SNS email};
+\draw[flow] (sched)--(crawler);
+\draw[flow] (crawler)--(moodle);
+\draw[flow] (crawler)--(q1);
+\draw[flow] (q1)--(dl);
+\draw[flow] (dl)--(s3);
+\draw[flow] (dl)--(ddb);
+\draw[flow] (dl)--(q2);
+\draw[flow] (q2)--(media);
+\draw[flow] (dl)--(sns);
+\draw[flow,dashed] (media.west)-|(s3.south);
+\draw[flow,dashed] (web)--(ddb);
+\draw[flow,dashed] (web.east) -- ++(5mm,0) |- ([yshift=6mm]crawler.north) -- (crawler.north);
 \end{tikzpicture}
-\caption{Proposed architecture. Solid lines show processing flow. Dashed lines show worker telemetry.}
+\caption{CourseVault architecture. The dashed arrow from the web service to the crawler is the ``Scan now'' \texttt{RunTask} call.}
 \label{fig:architecture}
 \end{figure}
 
-\subsection{Processing and output commit}
-The worker parses each S3 event, validates the object key, decodes the image, transforms it, and writes outputs under a unique attempt prefix. It writes a success manifest only after all output objects have been uploaded. The manifest points to the complete attempt's objects and acts as the logical commit.
+\subsection{Components}
+\paragraph{Crawler (scheduled one-off task).} EventBridge Scheduler starts the crawler task every six hours; the web application can start the same task definition with \texttt{ecs:RunTask}. The crawler calls \texttt{core\_webservice\_get\_site\_info}, \texttt{core\_enrol\_get\_users\_courses} and \texttt{core\_course\_get\_contents}, the same functions the Moodle mobile application uses, and compares each file's identity (course, module, path, name), modification time and size with DynamoDB. New and changed files become SQS messages; files no longer listed are marked removed. The task exits when the scan is recorded, so it costs only the minutes it runs.
 
-The success manifest has a deterministic key derived from the immutable input job ID. A conditional create operation selects the first completed attempt if two workers process the same job concurrently. Later attempts reuse the committed manifest rather than reporting another logical success. Uncommitted attempt outputs can expire through a lifecycle rule. This is idempotent application behavior, not a claim of exactly-once queue delivery.
+\paragraph{Downloader (queue-driven service on Fargate Spot).} The service rests at zero tasks. A CloudWatch alarm on queue depth triggers step scaling to one, three or five tasks; a second alarm on an empty queue (visible plus in-flight messages equal to zero for five minutes) returns it to zero. Each task streams a file to its ephemeral disk while computing SHA-256, uploads it to the versioned bucket, writes a version record with a conditional put, updates the file's current state, and only then deletes the message. Fargate Spot is suitable because an interrupted task's message becomes visible again and is processed by another task.
 
-\subsection{Failure behavior}
-Malformed or unsupported images are permanent validation failures. The worker records a rejection manifest and acknowledges the message. A temporary S3 or processing exception causes a retry instead. The baseline redrive policy sends a message to the backend's DLQ after five unsuccessful receives.
+\paragraph{Media processor (heavy service).} Videos and PDFs are passed to a second queue. The media image contains ffmpeg and poppler. A video is transcoded to a 480p H.264 preview and a thumbnail; a PDF's text is extracted for search. A two-hour recorded lecture can exceed AWS Lambda's 15-minute maximum duration and its 10~GB temporary storage, so this component is the clearest case where a container task is required rather than optional.\cite{lambdalimits,fargatestorage}
 
-The Fargate worker uses long polling and processes one image at a time. It deletes the message only after a success or rejection is committed. It extends visibility while handling a long attempt and uses ECS task protection during active work. The Lambda event source mapping invokes the function from its queue. The implementation will report partial batch failures so successful messages need not be repeated when a batch contains failures.\cite{lambdasqs}
+\paragraph{Web application (load-balanced service).} A FastAPI application with server-rendered pages runs behind an Application Load Balancer, with target-tracking autoscaling on requests per target, a container health check, and a deployment circuit breaker that rolls back a failing release. Downloads are served through five-minute S3 presigned URLs, so file bytes never pass through the web tasks.
 
-\subsection{Observability and state}
-Each log record includes backend, experiment ID, job ID, attempt ID, stage, timestamp, and outcome. A successful manifest stores transformation settings and output keys. The client reports a committed success or rejection by reading the corresponding manifest. In the absence of either record, it reports \emph{pending or retrying} rather than claiming a reliable running state. DLQ messages remain available for operator inspection.
+\subsection{Data model and idempotency}
+A single DynamoDB table holds courses (\texttt{COURSE\#id / META}), the current state of each file (\texttt{COURSE\#id / FILE\#key}), versions (\texttt{FILE\#key / VER\#time\#sha256}) and scan records (\texttt{SCAN / id}); a global secondary index lists versions by archive time for the ``what's new'' page. A version is committed with \texttt{attribute\_not\_exists}, so the first worker to finish a given version wins and a duplicate delivery changes nothing. Identical bytes with a new modification time update the file's metadata without creating a version. SQS standard queues deliver at least once; correctness comes from this application-level idempotency, not from exactly-once delivery.
 
-CloudWatch provides queue depth, task or invocation counts, and error evidence. Detailed timing data will be exported to CSV for analysis. CloudWatch charts support the demonstration, while exported records provide the reproducible evaluation dataset.
+\subsection{Failure handling}
+Broken links, permission errors and over-size files are permanent failures: they are logged with a reason and acknowledged. Network and service errors leave the message for redelivery; after five receives it moves to the dead-letter queue, whose alarm emails the student. While a long job runs, a heartbeat thread extends the message visibility, and the task enables ECS task scale-in protection so that scaling in does not stop a busy task. On \texttt{SIGTERM} (scale-in, Spot interruption, deployment) a worker stops taking new messages. An expired Moodle token is detected by the crawler, logged as a distinct event, and turned into an alarm by a CloudWatch metric filter.
 
-\subsection{Network and permissions}
-The Fargate worker requires outbound access to ECR, S3, SQS, and CloudWatch. The initial educational deployment uses public subnets with a public task address and no inbound security-group rules. This avoids a continuously billed NAT gateway, but public IPv4 charges still belong in the cost model. A production alternative would use private subnets with appropriately costed endpoints or NAT.
+\subsection{Network, identity and secrets}
+Tasks run in the default VPC's public subnets with public IP addresses and no inbound rules on workers; this avoids a NAT gateway, whose fixed hourly charge would exceed the rest of the compute bill. The load balancer's security group admits only listed addresses. Each component has its own task role: the web role can read the table and bucket and start only the crawler task definition; the downloader can write only under \texttt{courses/}; the media role can write only under \texttt{derived/}. ECS injects the Moodle token and the web password from Secrets Manager at task start, so neither appears in images, Terraform state or the repository.
 
-S3 public access remains blocked. Queue policies restrict S3 publishing to the intended bucket. Execution and application roles remain separate. The client uses a local AWS profile or short-lived credentials, and the repository contains no access keys.
-
+\subsection{Why Fargate, and what Lambda could do}
+Lambda could run the crawler, the downloader for ordinary files, and the web application behind API Gateway. CourseVault uses Fargate for all four components because (1) the media processor needs it, (2) one deployment model, one image and one set of tools for every component is simpler to operate, (3) Fargate Spot makes the bursty downloader cheap, and (4) a load-balanced web service has no cold starts. The evaluation measures the media job on Lambda once to show the boundary rather than assert it.

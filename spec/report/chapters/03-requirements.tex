@@ -1,35 +1,38 @@
 \section{Project requirements and scope}
 \subsection{User scenario}
-A user selects a compute backend and submits a JPEG or PNG image. The system returns a job identifier and reports whether the result is pending, successful, rejected, or awaiting investigation after repeated failure. On success, the user can retrieve a thumbnail, a compressed image, and a metadata record.
-
-The initial client will be a Python command-line tool that uploads with the AWS SDK. A browser interface and upload API are optional additions after the cloud pipeline and experiments work. This ordering avoids making interface development the critical path.
+A student signs in to BK-LMS once through the university's CAS single sign-on, using a helper that stores a Moodle web-service token in AWS Secrets Manager. From then on CourseVault scans the student's courses every six hours. The student opens the CourseVault web page to see what changed, browse a course's files grouped by section, open the full version history of any file, download any version, watch a small preview of a lecture video, search file names and PDF text, and start a scan on demand. New or replaced files trigger an email.
 
 \subsection{Functional requirements}
 \begin{longtable}{p{10mm}p{91mm}p{27mm}}
 \toprule
 ID & Required behavior & Evidence\\
 \midrule
-F1 & Accept JPEG/PNG files using immutable job-specific object keys. & Upload test\\
-F2 & Route each backend's input events to its own SQS queue. & Queue trace\\
-F3 & Run the same processing library on Lambda and Fargate. & Shared source\\
-F4 & Produce a 256-pixel thumbnail and an image bounded by 1600 pixels on its longest side, preserving aspect ratio. & Output checks\\
-F5 & Save dimensions, byte counts, job ID, attempt ID, and timestamps in a JSON manifest. & Manifest test\\
-F6 & Retry temporary failures and isolate repeatedly failing messages in a DLQ. & Fault test\\
-F7 & Handle duplicate delivery without counting duplicate success or exposing incomplete output. & Duplicate test\\
-F8 & Export logs and measurements for repeatable comparisons. & Experiment files\\
+F1 & List every enrolled course and every downloadable file through the Moodle web-service API. & Crawler log\\
+F2 & Detect new, changed, unchanged and removed files by comparing Moodle metadata with the stored state. & Unit test, scan record\\
+F3 & Queue each new or changed file and download it in a separately scaled worker. & Queue trace\\
+F4 & Keep every distinct version: S3 bucket versioning plus a version record (Moodle time and SHA-256). & Version table\\
+F5 & Never create a second version for a duplicate queue delivery or for identical bytes re-uploaded. & Duplicate test\\
+F6 & Keep archived copies of files removed from Moodle and mark them as removed. & Removal test\\
+F7 & Produce a 480p preview and thumbnail for videos and extract text from PDFs. & Media log\\
+F8 & Web interface: what's new, course tree, file history, download any version, search, scan now. & Demo\\
+F9 & Email notification for new and changed files, without flooding during the first full archive. & SNS email\\
+F10 & Alarms for failed jobs (DLQ), an expired token, and web errors. & Alarm test\\
 \bottomrule
-\caption{Minimum functional requirements.}
+\caption{Functional requirements.}
 \end{longtable}
-All size settings are initial project choices, not service limits. The processor will normalize EXIF orientation, use a documented background for transparency before JPEG encoding, and remove metadata from generated images. Initial input limits are 10 MiB and 25 megapixels. Validation will decode the file rather than trusting its extension.
 
 \subsection{Quality requirements}
-Correctness takes priority over speed. Both workers must use pinned dependencies, the same transformations, and equivalent validation rules. Transient failures must remain visible through logs and retries. Completed jobs must have an identifiable commit record. The deployment and cleanup procedure must be reproducible from the repository.
-
-Access to source and output objects will remain private. Each worker role receives only the bucket prefixes and queue actions it needs. Every resource will carry a project tag. Log retention and worker concurrency will have explicit limits.
+\begin{itemize}
+\item \textbf{No servers to manage}: every compute component runs as a Fargate task.
+\item \textbf{Idempotent and recoverable}: work is acknowledged only after its result is committed; failed work is retried and eventually isolated in a dead-letter queue.
+\item \textbf{Least privilege}: one IAM task role per component; the archive bucket blocks public access; the web application accepts traffic only from the team's IP addresses and requires a password.
+\item \textbf{Polite to the source}: at most two API requests per second, one scan every six hours, a user agent that names the project.
+\item \textbf{Reproducible}: the whole stack is created and destroyed with Terraform; images are built and deployed by CI.
+\item \textbf{Bounded cost}: workers scale to zero when idle, Spot capacity for interruptible work, a budget alert.
+\end{itemize}
 
 \subsection{Out of scope}
-The minimum project excludes user accounts, payment flows, video processing, AI inference, a Kubernetes deployment, and multi-region disaster recovery. These additions would make it harder to isolate the cloud-compute comparison. A modest status page is optional, while a reliable CLI demonstration satisfies the proposed application interface.
+Multiple users and sharing archives between students, writing anything back to Moodle (submissions, forum posts), forum message archiving, quiz content, and multi-Region recovery. Course materials remain the lecturers' property; the archive is private.
 
 \subsection{Acceptance criteria}
-Every valid file in the correctness dataset must produce a readable output with the required dimensions. Invalid files must yield a recorded terminal rejection. A forced transient error must recover on retry, while a persistent processing exception must reach the DLQ. Duplicate input must resolve to one logical successful job. Deployment instructions must work in a clean authorized AWS environment, and experiment records must be sufficient to regenerate the final tables and charts.
-
+The first scan archives every file of the enrolled courses below the size cap. A file replaced in Moodle appears as a second version after the next scan and produces one email. A removed file stays downloadable and is marked removed. A duplicate message, a stopped worker task and a broken file URL do not corrupt or duplicate the history; the broken file reaches the dead-letter queue and raises an alarm. A push to the main branch deploys a new web version with no failed requests.

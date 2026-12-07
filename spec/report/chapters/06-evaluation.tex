@@ -1,59 +1,46 @@
-\section{Experimental methodology}
-\planned
-\subsection{Dataset and workloads}
-Use reproducibly generated or openly licensed JPEG and PNG images. Save a manifest with file size, dimensions, format, and SHA-256 digest. Do not use private photographs. Both backends receive the same image bytes and transformation settings. Fixed random seeds make generated inputs reproducible.
+\section{Evaluation}
+\sloppy
+\textbf{Status: method defined; results to be measured.} Every value in the result tables must come from exported CloudWatch data, scan records or Cost Explorer. Cells marked --- are not yet measured.
 
+\subsection{Experiments}
 \begin{table}[ht]
 \centering\small
-\begin{tabularx}{\linewidth}{lYY}
+\begin{tabularx}{\linewidth}{p{30mm}YY}
 \toprule
-Scenario & Input & Main observation\\
+Experiment & Procedure & Observation\\
 \midrule
-Small batch & 10 ordinary images & Low-load correctness and latency\\
-Medium batch & 100 ordinary images & Throughput and queue delay\\
-Burst & 500 ordinary images & Capacity response and completion time\\
-Large images & 20 images near the chosen pixel cap & Memory and processing sensitivity\\
-Invalid input & Corrupt bytes and unsupported format & Terminal rejection\\
-Duplicates & Repeat a job/event identity & One logical committed result\\
-Failure & Controlled transient and persistent exceptions & Retry and DLQ behavior\\
+E1 Backfill scale-out & First full archive with maximum downloader tasks 1, then repeated with 5 on a fresh table & Queue depth vs running tasks; total and queue-drain time\\
+E2 Incremental scan & Scheduled scan with no changes; then after a known file replacement & Crawler duration; time from detection to archived to email\\
+E3 Reliability & Broken file URL; stop a downloader task mid-download; send a duplicate message & DLQ alarm; redelivery; exactly one version\\
+E4 Spot interruption & Force task replacement during backfill & No lost or duplicated versions; extra time\\
+E5 Web autoscaling & Load test the ALB with \texttt{hey} & 1$\rightarrow$2 tasks, p95 latency, errors\\
+E6 Deployment & Push a UI change during a load test & Rollout time, failed requests\\
+E7 Media job vs Lambda & Transcode one long lecture video on Fargate; run the same job as a Lambda container image & Duration and whether Lambda finishes within 15 min\\
+E8 Cost & Cost Explorer for the deployment week; per-scan task-seconds & Cost per day; Spot vs on-demand; ARM64 vs x86\\
 \bottomrule
 \end{tabularx}
-\caption{Planned workload matrix. Counts are test inputs, not experimental results.}
+\caption{Experiment plan.}
 \end{table}
 
-\subsection{Procedure and controls}
-Run each performance scenario at least three times on each backend. Randomize or alternate backend order. Separate trial outputs by experiment ID, wait for queues to drain, and reset configuration before each trial. Keep region, image bytes, dependency versions, transformation settings, and measurement boundaries fixed. Record task CPU/memory, Lambda memory, concurrency limits, queue settings, and scaling policy.
+\subsection{Metrics}
+For a file, let $t_d$ be the crawler's detection time, $t_a$ the archive commit time and $t_n$ the notification time. Archive latency is $L=t_a-t_d$. For a backfill of $N$ files, throughput is $R=N/(t_{\text{last commit}}-t_{\text{scan start}})$. Scale-out delay is the time from the first queued message to the first running downloader task. Cost per scan is the sum over tasks of billed vCPU-seconds and GB-seconds times the Sydney Fargate or Fargate Spot rate on the date measured, plus request charges.\cite{fargatepricing}
 
-A warm trial begins after one Fargate worker is ready and after any defined Lambda warm-up. Warm-up cannot guarantee that every Lambda environment stays warm, so initialization events must still be recorded. A startup trial includes the explicit task-start phase and reports observed Lambda initialization separately. Avoid treating these service mechanisms as identical.
+\subsection{Results}
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\linewidth}{lYYY}
+\toprule
+Measure & Max 1 task & Max 5 tasks & Notes\\
+\midrule
+Files / GB archived & --- & --- & \\
+Total backfill time & --- & --- & \\
+Scale-out delay & --- & --- & \\
+Median / p95 archive latency & --- & --- & \\
+\bottomrule
+\end{tabularx}
+\caption{E1 backfill results (to be measured).}
+\end{table}
+Results for E2--E8 are reported in the same form, with the CloudWatch dashboard captures attached as figures.
 
-\subsection{Metrics and equations}
-Let $t_u$ be the completion time of the source upload, $t_s$ the start of a processing attempt, and $t_c$ the time its success manifest commits. The end-to-end latency and approximate pre-processing delay are
-\[
-L=t_c-t_u,\qquad W=t_s-t_u.
-\]
-The delay $W$ includes S3 event delivery and dispatch, not only time physically inside SQS. SQS timestamps can additionally estimate queue residence. Worker-local processing duration uses monotonic time. Cross-machine clock offsets are a measurement limitation and will be checked against service timestamps.
-
-Throughput for a trial is
-\[
-R=\frac{N_{\mathrm{successful}}}{t_{\mathrm{last\ commit}}-t_{\mathrm{first\ upload}}},
-\]
-reported in images per second or minute with the unit stated. Report median and 95th-percentile latency for each trial, followed by the distribution across repetitions. Deduplicate by logical job ID. Report rejected and failed jobs separately so a low success count cannot appear as a performance improvement.
-
-\subsection{Cost model}
-Estimate gross usage cost before credits. For Fargate, sum each task's billed resource duration multiplied by region-specific CPU and memory rates. For Lambda, sum billed memory-duration and request charges. Include S3, SQS, ECR, CloudWatch, and applicable networking costs in a separate supporting-services subtotal.\cite{fargatepricing,lambdapricing}
-\[
-C_{\mathrm{per\ 1000}}=
-1000\frac{C_{\mathrm{compute}}+C_{\mathrm{support}}}{N_{\mathrm{successful}}}.
-\]
-The estimate must state the rate date, region, idle observation window, billing rounding, and exclusions. A normalized cost per 1,000 jobs is a calculation from the observed trial, not evidence that 1,000 jobs were actually run. Short trials can make shared and idle charges disproportionately large, so show both compute-only and full allocated cost.
-
-\subsection{Correctness and fault tests}
-Validate image decoding, aspect ratio, dimension bounds, and metadata fields for both workers. Submit the same job concurrently and check that the committed manifest points to one complete output set. Force failure after one output upload but before commit and verify that retry recovers without exposing partial success.
-
-A transient error should succeed on a later attempt. A persistent exception should reach the DLQ according to the configured redrive policy. Stop a Fargate task during a job and verify that unacknowledged work can return for processing. Record retries and extra compute rather than silently excluding them.
-
-\subsection{Results to collect and threats to validity}
-The final report will add measured latency distributions, throughput, scaling traces, recovery evidence, and cost tables. No values are supplied in this proposal. Expected tendencies are hypotheses: short sporadic jobs may favor Lambda, while container control may favor Fargate for other workloads.
-
-Results can be affected by differing CPU allocation, regional capacity, startup variation, network delay, measurement precision, small sample sizes, and configuration choices. Conclusions will apply to the tested image workload and account conditions. Three repetitions are a practical minimum and do not establish broad statistical significance.
-
+\subsection{Threats to validity}
+Moodle's response time depends on campus load and is outside our control. The archive size depends on one student's enrollment. Spot availability varies. Short trials make fixed charges (load balancer, public IPv4) dominate the cost per file. The Lambda comparison covers one job type and one configuration.
