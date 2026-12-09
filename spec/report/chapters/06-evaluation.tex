@@ -16,6 +16,7 @@ E4 Spot interruption & Force task replacement during backfill & No lost or dupli
 E5 Web autoscaling & Load test the ALB with \texttt{hey} & 1$\rightarrow$2 tasks, p95 latency, errors\\
 E6 Deployment & Push a UI change during a load test & Rollout time, failed requests\\
 E7 Media job vs Lambda & Transcode one long lecture video on Fargate; run the same job as a Lambda container image & Duration and whether Lambda finishes within 15 min\\
+E9 Streaming & Play and scrub a full-length lecture through the stream service with several viewers; serve the same file from a Lambda function URL with response streaming & Start-up time, seek latency, stream tasks, bytes served; where Lambda stops (size, 2 MB/s, 15 min)\\
 E8 Cost & Cost Explorer for the deployment week; per-scan task-seconds & Cost per day; Spot vs on-demand; ARM64 vs x86\\
 \bottomrule
 \end{tabularx}

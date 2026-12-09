@@ -1,6 +1,6 @@
 \section{Project requirements and scope}
 \subsection{User scenario}
-A student signs in to BK-LMS once through the university's CAS single sign-on, using a helper that stores a Moodle web-service token in AWS Secrets Manager. From then on CourseVault scans the student's courses every six hours. The student opens the CourseVault web page to see what changed, browse a course's files grouped by section, open the full version history of any file, download any version, watch a small preview of a lecture video, search file names and PDF text, and start a scan on demand. New or replaced files trigger an email.
+A student signs in to BK-LMS once through the university's CAS single sign-on, using a helper that stores a Moodle web-service token in AWS Secrets Manager. From then on CourseVault scans the student's courses every six hours. The student opens the CourseVault web page to see what changed, browse a course's files grouped by section, open the full version history of any file, download any version, watch a small preview of a lecture video, search file names and PDF text, and start a scan on demand. Recorded lectures play directly in the browser, can be scrubbed to any point, and resume where the student stopped. New or replaced files trigger an email.
 
 \subsection{Functional requirements}
 \begin{longtable}{p{10mm}p{91mm}p{27mm}}
@@ -15,6 +15,7 @@ F5 & Never create a second version for a duplicate queue delivery or for identic
 F6 & Keep archived copies of files removed from Moodle and mark them as removed. & Removal test\\
 F7 & Produce a 480p preview and thumbnail for videos and extract text from PDFs. & Media log\\
 F8 & Web interface: what's new, course tree, file history, download any version, search, scan now. & Demo\\
+F11 & Stream archived videos in the browser with seeking (HLS and HTTP range requests), any version, and resume from the last position. & Stream test, demo\\
 F9 & Email notification for new and changed files, without flooding during the first full archive. & SNS email\\
 F10 & Alarms for failed jobs (DLQ), an expired token, and web errors. & Alarm test\\
 \bottomrule

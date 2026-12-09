@@ -14,6 +14,7 @@ The seminar topic is \textbf{AWS Fargate: Running Containers Without Managing Se
 Fargate concept (seminar) & Where CourseVault uses it\\
 \midrule
 ECS service behind a load balancer & Web application, 1--2 tasks, rolling deployment with circuit breaker\\
+Path-based routing to a second service, long-lived connections & Stream service at \texttt{/stream/*}: HLS and HTTP range requests, 1--3 tasks\\
 One-off and scheduled tasks & Crawler, started by EventBridge Scheduler and by a ``Scan now'' button\\
 Service autoscaling on a custom metric & Downloader and media processor, 0 to $N$ tasks on SQS queue depth\\
 Fargate Spot & Downloader and media processor; interruptions are absorbed by SQS redelivery\\

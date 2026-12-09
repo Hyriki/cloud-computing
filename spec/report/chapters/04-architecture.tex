@@ -1,7 +1,7 @@
 \section{Cloud architecture}
 \sloppy
 \subsection{Overview}
-CourseVault has four containerized components that share one DynamoDB table, one versioned S3 bucket, two SQS queues with dead-letter queues, and one SNS topic (Figure~\ref{fig:architecture}).
+CourseVault has five containerized components that share one DynamoDB table, one versioned S3 bucket, two SQS queues with dead-letter queues, and one SNS topic (Figure~\ref{fig:architecture}).
 
 \begin{figure}[ht]
 \centering
@@ -21,6 +21,7 @@ CourseVault has four containerized components that share one DynamoDB table, one
 \node[box,below=of q2] (media) {Media service\\Spot, 0--2, 60 GiB};
 \node[box,right=of media] (web) {Web service\\ALB, 1--2 tasks};
 \node[store,right=of q2] (sns) {SNS email};
+\node[box,below=of web] (stream) {Stream service\\/stream/*, 1--3};
 \draw[flow] (sched)--(crawler);
 \draw[flow] (crawler)--(moodle);
 \draw[flow] (crawler)--(q1);
@@ -32,9 +33,10 @@ CourseVault has four containerized components that share one DynamoDB table, one
 \draw[flow] (dl)--(sns);
 \draw[flow,dashed] (media.west)-|(s3.south);
 \draw[flow,dashed] (web)--(ddb);
+\draw[flow,dashed] (stream.west)-|([xshift=-6mm]s3.west)|-(s3.west);
 \draw[flow,dashed] (web.east) -- ++(5mm,0) |- ([yshift=6mm]crawler.north) -- (crawler.north);
 \end{tikzpicture}
-\caption{CourseVault architecture. The dashed arrow from the web service to the crawler is the ``Scan now'' \texttt{RunTask} call.}
+\caption{CourseVault architecture. The dashed arrow from the web service to the crawler is the ``Scan now'' \texttt{RunTask} call; the stream service reads videos from the archive bucket.}
 \label{fig:architecture}
 \end{figure}
 
@@ -47,6 +49,8 @@ CourseVault has four containerized components that share one DynamoDB table, one
 
 \paragraph{Web application (load-balanced service).} A FastAPI application with server-rendered pages runs behind an Application Load Balancer, with target-tracking autoscaling on requests per target, a container health check, and a deployment circuit breaker that rolls back a failing release. Downloads are served through five-minute S3 presigned URLs, so file bytes never pass through the web tasks.
 
+\paragraph{Stream service (second load-balanced service).} Video is served by its own Fargate service, reached through the same load balancer by a path rule for \texttt{/stream/*}. Keeping it separate means long viewing sessions never compete with page requests, and it scales on its own traffic: target tracking on requests per target (an HLS player fetches a segment every few seconds, so requests follow viewers) and on CPU. It serves HLS playlists and 6-second segments produced by the media processor, and single HTTP byte ranges (206 Partial Content) on the 480p MP4 or the original file of any archived version, relaying S3 ranged reads in 256~KB chunks so memory use does not grow with file size. It also stores each viewer's playback position, which the web application shows as ``continue watching''. The target group's deregistration delay is 60 seconds so a viewer's in-flight segment finishes during scale-in and deployments.
+
 \subsection{Data model and idempotency}
 A single DynamoDB table holds courses (\texttt{COURSE\#id / META}), the current state of each file (\texttt{COURSE\#id / FILE\#key}), versions (\texttt{FILE\#key / VER\#time\#sha256}) and scan records (\texttt{SCAN / id}); a global secondary index lists versions by archive time for the ``what's new'' page. A version is committed with \texttt{attribute\_not\_exists}, so the first worker to finish a given version wins and a duplicate delivery changes nothing. Identical bytes with a new modification time update the file's metadata without creating a version. SQS standard queues deliver at least once; correctness comes from this application-level idempotency, not from exactly-once delivery.
 
@@ -57,4 +61,6 @@ Broken links, permission errors and over-size files are permanent failures: they
 Tasks run in the default VPC's public subnets with public IP addresses and no inbound rules on workers; this avoids a NAT gateway, whose fixed hourly charge would exceed the rest of the compute bill. The load balancer's security group admits only listed addresses. Each component has its own task role: the web role can read the table and bucket and start only the crawler task definition; the downloader can write only under \texttt{courses/}; the media role can write only under \texttt{derived/}. ECS injects the Moodle token and the web password from Secrets Manager at task start, so neither appears in images, Terraform state or the repository.
 
 \subsection{Why Fargate, and what Lambda could do}
-Lambda could run the crawler, the downloader for ordinary files, and the web application behind API Gateway. CourseVault uses Fargate for all four components because (1) the media processor needs it, (2) one deployment model, one image and one set of tools for every component is simpler to operate, (3) Fargate Spot makes the bursty downloader cheap, and (4) a load-balanced web service has no cold starts. The evaluation measures the media job on Lambda once to show the boundary rather than assert it.
+Lambda could run the crawler, the downloader for ordinary files, and the web application behind API Gateway. CourseVault uses Fargate for all five components because (1) the media processor and the stream service need it, (2) one deployment model, one image and one set of tools for every component is simpler to operate, (3) Fargate Spot makes the bursty downloader cheap, and (4) a load-balanced web service has no cold starts. The evaluation measures the media job on Lambda once to show the boundary rather than assert it.
+
+Streaming shows the boundary most clearly. A Lambda function behind an Application Load Balancer can return at most 1~MB; a function URL in buffered mode returns at most 6~MB; with response streaming a function can return up to 200~MB, but after the first 6~MB the stream is limited to 2~MB/s, and every invocation ends after 15 minutes.\cite{lambdastreaming,lambdafurl,lambdalimits} One recorded lecture is hundreds of megabytes and is watched for an hour or more. HLS segments are small enough for Lambda individually, but every segment would then be a separate billed invocation with its own possible cold start, and range requests on full-length MP4 files would still hit the limits. A container keeps connections open for as long as viewers watch and has no response size limit. The cheapest design would hand the browser a presigned S3 URL or put CloudFront in front of the bucket; the stream service is preferred here because it keeps the bucket private behind one login, records watch progress and logs every view, at the cost of one small task that is always on.

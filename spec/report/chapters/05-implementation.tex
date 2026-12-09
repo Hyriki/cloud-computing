@@ -10,7 +10,8 @@ src/coursevault/
   crawler.py       # one-off task entry point
   worker_loop.py   # SQS loop: SIGTERM, heartbeat, task protection
   downloader.py    # stream, hash, S3 put, commit, hand-off, notify
-  media.py         # ffmpeg preview + thumbnail, pdftotext
+  media.py         # ffmpeg preview, HLS segments, thumbnail, pdftotext
+  stream.py        # HLS + byte-range streaming, watch progress
   web/             # FastAPI app and Jinja templates
 tests/             # pytest + moto, no AWS account needed
 docker/            # Dockerfile.app (web, crawler, downloader), Dockerfile.media
@@ -36,11 +37,12 @@ Web & 0.25 / 0.5 GiB & Fargate, 1--2 & ALB health check \texttt{/healthz}\\
 Crawler & 0.25 / 0.5 GiB & Fargate, one-off & Scheduler and Scan now\\
 Downloader & 0.5 / 1 GiB, 30 GiB disk & Fargate Spot, 0--5 & stop timeout 120 s\\
 Media & 2 / 4 GiB, 60 GiB disk & Fargate Spot, 0--2 & ffmpeg, poppler\\
+Stream & 0.5 / 1 GiB & Fargate, 1--3 & ALB path \texttt{/stream/*}\\
 \bottomrule
 \end{tabularx}
 \caption{Task definitions (all ARM64).}
 \end{table}
-Both images run as a non-root user. The application image serves the web, crawler and downloader with different commands, so one build covers three task definitions. Images are tagged with the Git commit and the ECR repositories use immutable tags.
+Both images run as a non-root user. The application image serves the web, stream, crawler and downloader with different commands, so one build covers four task definitions. The media processor encodes the 480p preview with a keyframe every two seconds and then remuxes it, without a second encode, into HLS segments of six seconds. Images are tagged with the Git commit and the ECR repositories use immutable tags.
 
 \subsection{Infrastructure as code}
 Terraform creates the ECR repositories, ECS cluster with \texttt{FARGATE} and \texttt{FARGATE\_SPOT} capacity providers and Container Insights, four task definitions, three services, the ALB, security groups, S3 bucket (versioning, encryption, public access block, lifecycle rule moving old versions to Infrequent Access after 30 days), DynamoDB table with point-in-time recovery, queues and dead-letter queues, SNS topic, secrets, per-component IAM roles, the scheduler, autoscaling policies and alarms, a dashboard, a monthly budget, and the GitHub OIDC deploy role. \texttt{terraform destroy} removes everything except the archive bucket, which must be emptied deliberately.
@@ -49,7 +51,7 @@ Terraform creates the ECR repositories, ECS cluster with \texttt{FARGATE} and \t
 On every push and pull request, CI runs the test suite and validates the Terraform. When CI passes on the main branch, the deploy workflow assumes an IAM role through GitHub's OIDC provider (no stored AWS keys), builds both images for ARM64, pushes them to ECR, registers new task definition revisions and updates the services. The web service's rolling deployment keeps the old task serving until the new one passes health checks; the circuit breaker rolls back automatically if it does not.
 
 \subsection{Testing}
-The test suite runs against moto's in-memory AWS. The main test walks a full life cycle: first scan (backfill, no emails, an over-size video skipped), download and commit, a duplicate delivery that creates no version, an unchanged rescan, then a replaced file and a deleted folder (one new version, both S3 versions kept, the deleted file marked removed and still archived). Further tests cover permanent download errors, S3 key layout, the Moodle client and the web pages including authentication.
+The test suite runs against moto's in-memory AWS. Streaming tests check full, ranged and suffix-range responses, rejection of multi-range requests, playback of an older S3 version, the HLS routes, watch progress, and a real ffmpeg run that produces a 480p preview and a playable HLS playlist. The main test walks a full life cycle: first scan (backfill, no emails, an over-size video skipped), download and commit, a duplicate delivery that creates no version, an unchanged rescan, then a replaced file and a deleted folder (one new version, both S3 versions kept, the deleted file marked removed and still archived). Further tests cover permanent download errors, S3 key layout, the Moodle client and the web pages including authentication.
 
 \subsection{Operations and cost control}
 Logs are kept for 14 days. Workers rest at zero tasks. Between demonstrations the web service can be scaled to zero and the schedule disabled. A \$20 monthly budget sends alerts at 80\% and 100\%; an alert does not stop resources, so clean-up remains a manual step in the runbook.
