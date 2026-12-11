@@ -28,21 +28,21 @@ E8 Cost & Cost Explorer for the deployment week; per-scan task-seconds & Cost pe
 For a file, let $t_d$ be the crawler's detection time, $t_a$ the archive commit time and $t_n$ the notification time. Archive latency is $L=t_a-t_d$. For a backfill of $N$ files, throughput is $R=N/(t_{\text{last commit}}-t_{\text{scan start}})$. Scale-out delay is the time from the first queued message to the first running downloader task. Cost per scan is the sum over tasks of billed vCPU-seconds and GB-seconds times the Sydney Fargate or Fargate Spot rate on the date measured, plus request charges.\cite{fargatepricing}
 
 \subsection{Results}
-E1 was run once, as the first full archive of one account on 11 December 2026 with the default limit of five downloader tasks; the one-task run was not done before the deadline. The values in Table~\ref{tab:e1} are read from the CloudWatch dashboard (Figure~\ref{fig:e1}) at one-minute resolution, so they are approximate.
+E1 was run twice on 11 December 2026. The five-task run was the account's first full archive, read from the CloudWatch dashboard (Figure~\ref{fig:e1}) at one-minute resolution, so its values are approximate. The one-task run started from an emptied archive (account and LMS key kept) and was measured exactly from the DynamoDB records and ECS service events with \texttt{tools/measure\_e1.py}.
 \begin{table}[H]
 \centering\small
 \begin{tabularx}{\linewidth}{lYYY}
 \toprule
 Measure & Max 1 task & Max 5 tasks & Notes\\
 \midrule
-Peak download queue & not run & $\approx$507 messages & 10:36 UTC\\
-Total backfill time & not run & $\approx$70 min & queue first non-empty 10:34, empty 11:43\\
-Scale-out delay & not run & $\approx$1--3 min & first task $\approx$10:35, five tasks by $\approx$10:37\\
-Tasks at peak & not run & 5 (the limit) & held 10:37--11:37, then scaled in\\
-Median / p95 archive latency & not run & --- & not readable from the dashboard; every file archived within $\approx$70 min of detection\\
+Files / GB archived & 729 / 2.14 GB & --- & 5-task run: ``Files archived'' metric had no data\\
+Peak download queue & --- & $\approx$507 messages & \\
+Total backfill time & 42 min 31 s & $\approx$70 min & scan start to last archived file\\
+Scale-out delay & 8 s & $\approx$1--3 min & 1 task: crawler starts the downloader directly\\
+Median / p95 archive latency & 6 min 37 s / 35 min 54 s & --- & detection to archive commit\\
 \bottomrule
 \end{tabularx}
-\caption{E1 backfill results, maximum five downloader tasks (approximate, from CloudWatch).}
+\caption{E1 backfill results. One-task run measured exactly; five-task run approximate, from CloudWatch.}
 \label{tab:e1}
 \end{table}
 \begin{figure}[H]
@@ -51,7 +51,7 @@ Median / p95 archive latency & not run & --- & not readable from the dashboard; 
 \caption{CloudWatch dashboard during the first full archive (times UTC). Top left: download-queue depth (blue, left axis) against running downloader tasks (orange, right axis). The media queue stayed empty. The ``Files archived'' metric showed no data, so the file count is not reported.}
 \label{fig:e1}
 \end{figure}
-The queue rose to about 500 messages within two minutes of the scan, the crawler's direct start brought the downloader to its limit of five tasks in about the same time, and the queue drained steadily until it was empty after about 70 minutes, after which the service scaled in. The run was bounded by the five-task limit and the LMS request rate rather than by Fargate start-up time. Results for E2--E10 were not measured before the deadline.
+In the five-task run the queue rose to about 500 messages within two minutes, the downloader reached its limit of five tasks in about the same time, and the queue was empty after about 70 minutes. In the one-task run the first downloader task started 8 seconds after the first file was detected, because the crawler now starts the service itself instead of waiting for the queue-depth alarm. The two runs are not a clean comparison: they archived different amounts (the first archive included files that later went to the dead-letter queue, 182 messages during the one-task run), and the five-task run predates the direct start. The one-task run also shows the cost of a single worker: half the files waited more than 6 minutes and the slowest 5\% more than 35 minutes. Results for E2--E10 were not measured before the deadline.
 
 \subsection{Findings from the first deployment}
 The stack was deployed on 10 December 2026 with \texttt{./coursevault up}. Three problems appeared in use and were fixed: (1) ``Scan now'' failed with an internal error because the web role allowed \texttt{ecs:RunTask} on the task-definition family ARN, while the call is authorized against the revisioned ARN; (2) Terraform's AWS provider could not read the CLI's \texttt{aws login} session, so the script now exports short-lived credentials before each step; (3) after a scan, files waited in the download queue with no task running, because queue-depth metrics for an idle queue arrive late; the crawler now starts the downloaders directly and each task downloads four files at once. These are qualitative observations; E1 measures the scale-out delay after the fix.
