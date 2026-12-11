@@ -17,6 +17,7 @@ E5 Web autoscaling & Load test the ALB with \texttt{hey} & 1$\rightarrow$2 tasks
 E6 Deployment & Push a UI change during a load test & Rollout time, failed requests\\
 E7 Media job vs Lambda & Transcode one long lecture video on Fargate; run the same job as a Lambda container image & Duration and whether Lambda finishes within 15 min\\
 E9 Streaming & Play and scrub a full-length lecture through the stream service with several viewers; serve the same file from a Lambda function URL with response streaming & Start-up time, seek latency, stream tasks, bytes served; where Lambda stops (size, 2 MB/s, 15 min)\\
+E10 Download All & Download a course folder with several GB of videos as one zip & Time to first byte, throughput, stream task memory and CPU\\
 E8 Cost & Cost Explorer for the deployment week; per-scan task-seconds & Cost per day; Spot vs on-demand; ARM64 vs x86\\
 \bottomrule
 \end{tabularx}
@@ -42,6 +43,9 @@ Median / p95 archive latency & --- & --- & \\
 \caption{E1 backfill results (to be measured).}
 \end{table}
 Results for E2--E8 are reported in the same form, with the CloudWatch dashboard captures attached as figures.
+
+\subsection{Findings from the first deployment}
+The stack was deployed on 10 December 2026 with \texttt{./coursevault up}. Three problems appeared in use and were fixed: (1) ``Scan now'' failed with an internal error because the web role allowed \texttt{ecs:RunTask} on the task-definition family ARN, while the call is authorized against the revisioned ARN; (2) Terraform's AWS provider could not read the CLI's \texttt{aws login} session, so the script now exports short-lived credentials before each step; (3) after a scan, files waited in the download queue with no task running, because queue-depth metrics for an idle queue arrive late; the crawler now starts the downloaders directly and each task downloads four files at once. These are qualitative observations; E1 measures the scale-out delay after the fix.
 
 \subsection{Threats to validity}
 Moodle's response time depends on campus load and is outside our control. The archive size depends on one student's enrollment. Spot availability varies. Short trials make fixed charges (load balancer, public IPv4) dominate the cost per file. The Lambda comparison covers one job type and one configuration.

@@ -1,6 +1,6 @@
 \section{Project requirements and scope}
 \subsection{User scenario}
-A student signs in to BK-LMS once through the university's CAS single sign-on, using a helper that stores a Moodle web-service token in AWS Secrets Manager. From then on CourseVault scans the student's courses every six hours. The student opens the CourseVault web page to see what changed, browse a course's files grouped by section, open the full version history of any file, download any version, watch a small preview of a lecture video, search file names and PDF text, and start a scan on demand. Recorded lectures play directly in the browser, can be scrubbed to any point, and resume where the student stopped. New or replaced files trigger an email.
+A student opens CourseVault's address (\texttt{https://vault.hyrikistudio.id.vn} in our deployment) and signs in with their BK-LMS account: they log in through the university's CAS single sign-on on BK-LMS's own page, and CourseVault receives the Moodle mobile-app key for that account, either in one click through a small Chrome extension or by pasting it. There is no separate CourseVault password; the LMS account is the CourseVault account. From then on CourseVault scans the student's courses every six hours. The student opens the web page to see what changed, browse courses grouped by semester and an archive organized as course / semester / file type folders, download a whole folder as one zip file, open the full version history of any file, download any version, watch a small preview of a lecture video, search file names and PDF text, and start a scan on demand. Recorded lectures play directly in the browser, can be scrubbed to any point, and resume where the student stopped. New or replaced files trigger an email.
 
 \subsection{Functional requirements}
 \begin{longtable}{p{10mm}p{91mm}p{27mm}}
@@ -14,7 +14,9 @@ F4 & Keep every distinct version: S3 bucket versioning plus a version record (Mo
 F5 & Never create a second version for a duplicate queue delivery or for identical bytes re-uploaded. & Duplicate test\\
 F6 & Keep archived copies of files removed from Moodle and mark them as removed. & Removal test\\
 F7 & Produce a 480p preview and thumbnail for videos and extract text from PDFs. & Media log\\
-F8 & Web interface: what's new, course tree, file history, download any version, search, scan now. & Demo\\
+F8 & Web interface: what's new, courses grouped by semester (HK261, HK252, \ldots), file history, download any version, search, scan now. & Demo\\
+F12 & Sign in with BK-LMS: the account is the Moodle user that the LMS reports for the key; no CourseVault passwords; each user sees only their own archive. & Isolation test, demo\\
+F13 & Archive folders: one folder per course code, a semester subfolder only when the course appears in several semesters, then file-type folders; ``Download All'' for any folder as a streamed zip. & Zip test, demo\\
 F11 & Stream archived videos in the browser with seeking (HLS and HTTP range requests), any version, and resume from the last position. & Stream test, demo\\
 F9 & Email notification for new and changed files, without flooding during the first full archive. & SNS email\\
 F10 & Alarms for failed jobs (DLQ), an expired token, and web errors. & Alarm test\\
@@ -26,14 +28,14 @@ F10 & Alarms for failed jobs (DLQ), an expired token, and web errors. & Alarm te
 \begin{itemize}
 \item \textbf{No servers to manage}: every compute component runs as a Fargate task.
 \item \textbf{Idempotent and recoverable}: work is acknowledged only after its result is committed; failed work is retried and eventually isolated in a dead-letter queue.
-\item \textbf{Least privilege}: one IAM task role per component; the archive bucket blocks public access; the web application accepts traffic only from the team's IP addresses and requires a password.
+\item \textbf{Least privilege}: one IAM task role per component; the archive bucket blocks public access; users reach the application only over HTTPS through CloudFront, and the load balancer refuses anything that does not come from CloudFront; each user's LMS key is a separate secret that only the components that need it can read.
 \item \textbf{Polite to the source}: at most two API requests per second, one scan every six hours, a user agent that names the project.
-\item \textbf{Reproducible}: the whole stack is created and destroyed with Terraform; images are built and deployed by CI.
+\item \textbf{Reproducible}: the whole stack is created and destroyed with Terraform, wrapped in one command (\texttt{./coursevault up} / \texttt{down}); images are built and deployed by CI or by that command.
 \item \textbf{Bounded cost}: workers scale to zero when idle, Spot capacity for interruptible work, a budget alert.
 \end{itemize}
 
 \subsection{Out of scope}
-Multiple users and sharing archives between students, writing anything back to Moodle (submissions, forum posts), forum message archiving, quiz content, and multi-Region recovery. Course materials remain the lecturers' property; the archive is private.
+Sharing archives between students, writing anything back to Moodle (submissions, forum posts), forum message archiving, quiz content, and multi-Region recovery. Course materials remain the lecturers' property; the archive is private.
 
 \subsection{Acceptance criteria}
-The first scan archives every file of the enrolled courses below the size cap. A file replaced in Moodle appears as a second version after the next scan and produces one email. A removed file stays downloadable and is marked removed. A duplicate message, a stopped worker task and a broken file URL do not corrupt or duplicate the history; the broken file reaches the dead-letter queue and raises an alarm. A push to the main branch deploys a new web version with no failed requests.
+The first scan archives every file of the enrolled courses below the size cap. A file replaced in Moodle appears as a second version after the next scan and produces one email. A removed file stays downloadable and is marked removed. A duplicate message, a stopped worker task and a broken file URL do not corrupt or duplicate the history; the broken file reaches the dead-letter queue and raises an alarm. A push to the main branch deploys a new web version with no failed requests. A second student who signs in sees none of the first student's courses or files.

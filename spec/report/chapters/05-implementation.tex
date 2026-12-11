@@ -6,16 +6,20 @@ CourseVault is written in Python~3.12 with boto3, requests and FastAPI, packaged
 src/coursevault/
   moodle.py        # Moodle web-service client, rate limited
   diff.py          # new / changed / unchanged / removed / too large
-  store.py         # DynamoDB single-table access, conditional commit
+  store.py         # DynamoDB single-table access, per-user namespace, conditional commit
+  accounts.py      # sign-in with the LMS key, account cap, per-user key vault
+  catalog.py       # semester, course code and file type from BK-LMS names
   crawler.py       # one-off task entry point
   worker_loop.py   # SQS loop: SIGTERM, heartbeat, task protection
   downloader.py    # stream, hash, S3 put, commit, hand-off, notify
   media.py         # ffmpeg preview, HLS segments, thumbnail, pdftotext
-  stream.py        # HLS + byte-range streaming, watch progress
+  stream.py        # HLS + byte-range streaming, Download All zips, watch progress
   web/             # FastAPI app and Jinja templates
 tests/             # pytest + moto, no AWS account needed
 docker/            # Dockerfile.app (web, crawler, downloader), Dockerfile.media
 infra/terraform/   # the whole stack
+extension/        # Chrome extension: one-click sign-in with BK-LMS
+coursevault       # one command: up | status | down [--domain name]
 tools/             # get_token.py, build-and-push.sh, deploy.sh
 .github/workflows/ # ci.yml, deploy.yml
 \end{lstlisting}
@@ -23,8 +27,8 @@ tools/             # get_token.py, build-and-push.sh, deploy.sh
 \subsection{Stage-one prototype}\label{sec:prototype}
 The image-processing pipeline from the proposal (S3 event $\rightarrow$ SQS $\rightarrow$ Fargate worker and Lambda function sharing one Python core) is kept in the course repository under \texttt{app/}. CourseVault reuses its proven patterns: the long-polling worker loop with graceful shutdown, commit-after-write with duplicate detection, structured JSON logging, queue-depth autoscaling from zero, and the moto-based test approach.
 
-\subsection{Signing in through CAS}
-BK-LMS authenticates through the university's CAS single sign-on, so Moodle's username/password token endpoint cannot be used. The Moodle mobile application instead opens \texttt{admin/tool/mobile/launch.php} in a browser session; after sign-in Moodle redirects to \texttt{moodlemobile://token=\ldots} with a base64-encoded token. \texttt{tools/get\_token.py} automates this with Playwright: the student signs in normally in a browser window, the script catches the redirect, verifies the token with \texttt{core\_webservice\_get\_site\_info}, and writes it directly to Secrets Manager without printing it. A preliminary check on 7 December 2026 confirmed that the site's REST web service is enabled, that the launch endpoint issues the redirect for a student account, and that course listings and file downloads work for that account.
+\subsection{Signing in through CAS}\label{sec:signin}
+BK-LMS authenticates through the university's CAS single sign-on, so Moodle's username/password token endpoint cannot be used, and CourseVault cannot be registered as a CAS service. The Moodle mobile application instead opens \texttt{admin/tool/mobile/launch.php} in a browser session; after sign-in Moodle redirects to \texttt{moodlemobile://token=\ldots} with a base64-encoded key, an address a browser cannot open and a website cannot receive. CourseVault's sign-in page issues that launch link with a fresh passport; the key reaches the page in one of three ways: (1) the CourseVault Chrome extension (Manifest V3, host permission only for BK-LMS) opens the link, reads the redirect's \texttt{Location} header with an observe-only \texttt{webRequest} listener, closes the tab and submits the sign-in form; (2) the user copies the address from the browser console and pastes it; (3) \texttt{tools/get\_token.py} (Playwright) prints it. The server checks that the address came from the link it issued, asks BK-LMS whose key it is, and signs the user in as that Moodle user. The extension was verified against the real BK-LMS on 9 December 2026. A preliminary check on 7 December 2026 confirmed that the site's REST web service is enabled, that the launch endpoint issues the redirect for a student account, and that course listings and file downloads work for that account.
 
 \subsection{Container images and task sizes}
 \begin{table}[ht]
@@ -35,9 +39,9 @@ Component & vCPU / memory & Capacity & Notes\\
 \midrule
 Web & 0.25 / 0.5 GiB & Fargate, 1--2 & ALB health check \texttt{/healthz}\\
 Crawler & 0.25 / 0.5 GiB & Fargate, one-off & Scheduler and Scan now\\
-Downloader & 0.5 / 1 GiB, 30 GiB disk & Fargate Spot, 0--5 & stop timeout 120 s\\
+Downloader & 0.5 / 1 GiB, 30 GiB disk & Fargate Spot, 0--5 & 4 files at once, stop timeout 120 s\\
 Media & 2 / 4 GiB, 60 GiB disk & Fargate Spot, 0--2 & ffmpeg, poppler\\
-Stream & 0.5 / 1 GiB & Fargate, 1--3 & ALB path \texttt{/stream/*}\\
+Stream & 0.5 / 1 GiB & Fargate, 1--3 & ALB path \texttt{/stream/*}, zips\\
 \bottomrule
 \end{tabularx}
 \caption{Task definitions (all ARM64).}
@@ -45,13 +49,15 @@ Stream & 0.5 / 1 GiB & Fargate, 1--3 & ALB path \texttt{/stream/*}\\
 Both images run as a non-root user. The application image serves the web, stream, crawler and downloader with different commands, so one build covers four task definitions. The media processor encodes the 480p preview with a keyframe every two seconds and then remuxes it, without a second encode, into HLS segments of six seconds. Images are tagged with the Git commit and the ECR repositories use immutable tags.
 
 \subsection{Infrastructure as code}
-Terraform creates the ECR repositories, ECS cluster with \texttt{FARGATE} and \texttt{FARGATE\_SPOT} capacity providers and Container Insights, four task definitions, three services, the ALB, security groups, S3 bucket (versioning, encryption, public access block, lifecycle rule moving old versions to Infrequent Access after 30 days), DynamoDB table with point-in-time recovery, queues and dead-letter queues, SNS topic, secrets, per-component IAM roles, the scheduler, autoscaling policies and alarms, a dashboard, a monthly budget, and the GitHub OIDC deploy role. \texttt{terraform destroy} removes everything except the archive bucket, which must be emptied deliberately.
+Terraform creates the CloudFront distribution (and, when a domain is set, its ACM certificate), the ECR repositories, ECS cluster with \texttt{FARGATE} and \texttt{FARGATE\_SPOT} capacity providers and Container Insights, four task definitions, three services, the ALB, security groups, S3 bucket (versioning, encryption, public access block, lifecycle rule moving old versions to Infrequent Access after 30 days), DynamoDB table with point-in-time recovery, queues and dead-letter queues, SNS topic, secrets, per-component IAM roles, the scheduler, autoscaling policies and alarms, a dashboard, a monthly budget, and the GitHub OIDC deploy role. \texttt{terraform destroy} removes everything except the archive bucket, which must be emptied deliberately.
+
+The script \texttt{./coursevault} wraps the whole procedure. \texttt{up} checks the tools and the AWS sign-in (it hands the CLI's \texttt{aws login} session to Terraform, whose provider cannot read it), writes the variables file on first use, creates the image repositories, builds and pushes the ARM64 images, applies Terraform, waits for the services and prints the address. With \texttt{--domain} it first requests the certificate, prints the DNS validation record in the Host / Type / Value form that registrars use, waits until ACM issues it, and finally prints the CNAME that points the domain at CloudFront. \texttt{down} asks for confirmation, deletes the users' keys, and destroys everything including the archive.
 
 \subsection{Continuous integration and deployment}
 On every push and pull request, CI runs the test suite and validates the Terraform. When CI passes on the main branch, the deploy workflow assumes an IAM role through GitHub's OIDC provider (no stored AWS keys), builds both images for ARM64, pushes them to ECR, registers new task definition revisions and updates the services. The web service's rolling deployment keeps the old task serving until the new one passes health checks; the circuit breaker rolls back automatically if it does not.
 
 \subsection{Testing}
-The test suite runs against moto's in-memory AWS. Streaming tests check full, ranged and suffix-range responses, rejection of multi-range requests, playback of an older S3 version, the HLS routes, watch progress, and a real ffmpeg run that produces a 480p preview and a playable HLS playlist. The main test walks a full life cycle: first scan (backfill, no emails, an over-size video skipped), download and commit, a duplicate delivery that creates no version, an unchanged rescan, then a replaced file and a deleted folder (one new version, both S3 versions kept, the deleted file marked removed and still archived). Further tests cover permanent download errors, S3 key layout, the Moodle client and the web pages including authentication.
+The test suite (24 tests) runs against moto's in-memory AWS. Account tests sign two users in with different LMS keys and check that neither can list, open, search, download or stream the other's files; others cover the account cap, the launch-address check, a failing ``Scan now'', the downloader kick, the concurrent worker loop, course-name parsing on real BK-LMS names, and the contents of Download All zips. Streaming tests check full, ranged and suffix-range responses, rejection of multi-range requests, playback of an older S3 version, the HLS routes, watch progress, and a real ffmpeg run that produces a 480p preview and a playable HLS playlist. The main test walks a full life cycle: first scan (backfill, no emails, an over-size video skipped), download and commit, a duplicate delivery that creates no version, an unchanged rescan, then a replaced file and a deleted folder (one new version, both S3 versions kept, the deleted file marked removed and still archived). Further tests cover permanent download errors, S3 key layout, the Moodle client and the web pages including authentication.
 
 \subsection{Operations and cost control}
 Logs are kept for 14 days. Workers rest at zero tasks. Between demonstrations the web service can be scaled to zero and the schedule disabled. A \$20 monthly budget sends alerts at 80\% and 100\%; an alert does not stop resources, so clean-up remains a manual step in the runbook.

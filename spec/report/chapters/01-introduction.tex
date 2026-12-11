@@ -19,7 +19,8 @@ One-off and scheduled tasks & Crawler, started by EventBridge Scheduler and by a
 Service autoscaling on a custom metric & Downloader and media processor, 0 to $N$ tasks on SQS queue depth\\
 Fargate Spot & Downloader and media processor; interruptions are absorbed by SQS redelivery\\
 Ephemeral storage up to 200~GiB & Media processor transcoding lecture videos\\
-Task IAM roles, secrets injection & One role per component; Moodle token injected from Secrets Manager\\
+Task IAM roles, secrets injection & One role per component; session key injected from Secrets Manager; one secret per user for their LMS key\\
+Public entry point & CloudFront (HTTPS, optional own domain with an ACM certificate) in front of the load balancer\\
 Graviton (ARM64) & All task definitions\\
 Observability & JSON logs, Container Insights, dashboard, alarms\\
 \bottomrule
@@ -40,4 +41,4 @@ Observability & JSON logs, Container Insights, dashboard, alarms\\
 The course brief assigns 30\% to the seminar, 40\% to the mini-project, and 30\% to the final exam. The final project package (slides, report, source code, and a presentation video link) is due on 12 December 2026.\cite{coursebrief}
 
 \subsection{Assumptions and constraints}
-All resources run in one AWS Region, Asia Pacific (Sydney) \texttt{ap-southeast-2}, the selected Region of the team's AWS project. The system archives only the courses of the account that signs in, for personal study. The budget is a student budget, so the design avoids always-on costs that do not serve the demonstration (no NAT gateway, no relational database).
+All resources run in one AWS Region, Asia Pacific (Sydney) \texttt{ap-southeast-2}, the selected Region of the team's AWS project. Anyone with a BK-LMS account can sign in; each user archives only the courses of their own account, for personal study, and sees only their own archive. A cap on the number of accounts bounds the cost of an open link. The budget is a student budget, so the design avoids always-on costs that do not serve the demonstration (no NAT gateway, no relational database).
